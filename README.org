@@ -40,6 +40,13 @@ arguments use JSON objects (string-keyed hash tables), arrays use vectors, null
 uses =nil=, and false uses =:json-false=. Yason boolean markers are also
 accepted by these helpers.
 
+Call =provider-submission-arguments= with the list of calls to count and the
+expected =(namespace name)=. It returns the raw argument string and =nil=, or
+=nil= and either =:wrong-call= or =:incomplete-call=. It accepts an absent
+status or ="completed"=. Pass =:allow-nil-status-p t= to also accept a status
+that Argo reads as =nil=. Pass =:call-id-p= to replace the nonempty string check
+for call identifiers. Decode the returned string according to the tool schema.
+
 - =provider-schema-argument-diagnostic= checks unknown fields before missing
   requirements. Only explicit =additionalProperties: false= closes an object;
   =patternProperties= leaves name validation to the caller. Supply

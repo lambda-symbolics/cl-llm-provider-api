@@ -211,6 +211,7 @@
            #:provider-result-output-items
            #:provider-result-response-id
            #:provider-result-tool-calls
+           #:provider-submission-arguments
            #:provider-result-turn-completion
            #:provider-result-turn-state
            #:provider-resample-requested
