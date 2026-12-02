@@ -182,15 +182,11 @@ client-executed. Unreadable arguments expose no tools rather than failing."
                              (provider-tool-search tool-namespaces terms :limit limit)
                              (json-array)))))
 
-(defun provider-tool-search-output-replay (item &key trimming-p)
-  "Return the tool_search_output ITEM as the next request should replay it.
+(defun provider-tool-search-output-replay (item &key trimming-p eager-namespaces)
+  "Return a copy of the tool_search_output ITEM in the deferred wire format.
 
-When TRIMMING-P, as for a compaction request, the expansion replays empty.
-Otherwise every namespace is rebuilt in the deferred wire shape so the server
-keeps those tools loaded. Children keep only the fields a deferred function
-declares: older server-produced expansions carried a null output_schema that
-the request validator rejects, and a child without an object parameter schema
-cannot be declared, so it is dropped."
+Omit the namespaces listed in EAGER-NAMESPACES. If TRIMMING-P is true, omit
+all namespaces. Omit functions whose parameter schemas are not JSON objects."
   (let ((copy  (json-object-copy item))
         (tools (json-get item "tools")))
     (setf (gethash "tools" copy)
@@ -198,7 +194,9 @@ cannot be declared, so it is dropped."
               (json-array)
               (coerce (loop for entry across tools
                             for replay = (tool-search--replay-namespace entry)
-                            when replay
+                            when (and replay
+                                      (not (member (json-get replay "name") eager-namespaces
+                                                   :test #'equal)))
                               collect replay)
                       'vector)))
     copy))

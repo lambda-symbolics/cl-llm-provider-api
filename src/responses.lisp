@@ -174,17 +174,21 @@
    'vector))
 
 (defmethod provider-wire-input-item ((provider responses-api-provider) item)
-  "Flatten a namespaced function-call ITEM for a standard Responses request."
-  (if (and (json-object-p item) (clinker-transcript:function-call-item-p item)
-           (non-empty-string-p (json-get item "namespace"))
-           (non-empty-string-p (json-get item "name")))
-      (let ((copy (json-object-copy item)))
-        (setf (gethash "name" copy)
-              (provider-wire-tool-name provider (json-get item "namespace")
-                                       (json-get item "name")))
-        (remhash "namespace" copy)
-        copy)
-      item))
+  "Encode ITEM for a standard Responses request."
+  (cond
+    ((and (json-object-p item) (json-string= (json-get item "type") "tool_search_output"))
+     (provider-tool-search-output-replay item))
+    ((and (json-object-p item) (clinker-transcript:function-call-item-p item)
+          (non-empty-string-p (json-get item "namespace"))
+          (non-empty-string-p (json-get item "name")))
+     (let ((copy (json-object-copy item)))
+       (setf (gethash "name" copy)
+             (provider-wire-tool-name provider (json-get item "namespace")
+                                      (json-get item "name")))
+       (remhash "namespace" copy)
+       copy))
+    (t
+     item)))
 
 (defmethod provider-normalize-output-item
            ((provider responses-api-provider) (item hash-table))

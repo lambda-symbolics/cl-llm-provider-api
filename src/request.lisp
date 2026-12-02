@@ -33,6 +33,42 @@ A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
       (destructuring-bind (namespace name) choice
         (provider-wire-tool-name provider namespace name)))))
 
+(defun responses--eager-namespaces (options)
+  "Return the namespace names to declare as eager for OPTIONS."
+  (let ((choice (getf options :tool-choice))
+        (names  (getf options :always-eager-namespaces)))
+    (if (consp choice)
+        (cons (first choice) names)
+        names)))
+
+(defun responses--project-wire-tools (provider tools &key deferred-p eager-namespaces
+                                                       search-description)
+  "Return TOOLS in the request wire format for PROVIDER."
+  (if deferred-p
+      (flet ((eager-p (entry)
+               (and (json-object-p entry)
+                    (json-string= (json-get entry "type") "namespace")
+                    (member (json-get entry "name") eager-namespaces :test #'equal))))
+        (concatenate 'vector
+                     (provider-deferred-wire-tools (remove-if #'eager-p tools)
+                                                   :description search-description)
+                     (provider-wire-tools provider (remove-if-not #'eager-p tools))))
+      (provider-wire-tools provider tools)))
+
+(defun responses--project-wire-input-item (provider item &key deferred-p eager-namespaces)
+  "Return ITEM in the request wire format for PROVIDER."
+  (cond
+    ((and deferred-p (json-object-p item)
+          (json-string= (json-get item "type") "tool_search_output"))
+     (provider-tool-search-output-replay item :eager-namespaces eager-namespaces))
+    ((and deferred-p (json-object-p item)
+          (clinker-transcript:function-call-item-p item)
+          (non-empty-string-p (json-get item "namespace"))
+          (not (member (json-get item "namespace") eager-namespaces :test #'equal)))
+     item)
+    (t
+     (provider-wire-input-item provider item))))
+
 (defmethod provider-request-object
     ((provider responses-api-provider) (projection wire-request) (tools vector)
      &key goal-context compaction-p)
@@ -43,25 +79,33 @@ that differ only in their suffix share their instructions, tools and history.
 Return the request and the count of those trailing messages, which change
 from one request to the next."
   (declare (ignore goal-context compaction-p))
-  (let* ((options    (wire-request-options projection))
-         (placement  (provider-responses-instructions-placement provider))
-         (prefix     (wire-request-prefix projection))
-         (suffix     (wire-request-suffix projection))
-         (wire-tools (provider-wire-tools provider tools))
-         (volatile   (mapcar #'responses-developer-message
-                             (remove-if-not #'non-empty-string-p suffix)))
-         (input      (append
-                      (when (eq placement ':input)
-                        (mapcar #'responses-developer-message
-                                (remove-if-not #'non-empty-string-p prefix)))
-                      (mapcar (lambda (item) (provider-wire-input-item provider item))
-                              (wire-request-items projection))
-                      volatile))
-         (request    (json-object "model" (wire-request-model projection)
-                                  "input" (coerce input 'vector)
-                                  "tools" wire-tools
-                                  "parallel_tool_calls" yason:false
-                                  "store" yason:false "stream" t)))
+  (let* ((options          (wire-request-options projection))
+         (placement        (provider-responses-instructions-placement provider))
+         (prefix           (wire-request-prefix projection))
+         (suffix           (wire-request-suffix projection))
+         (deferred-p       (getf options :deferred-tool-loading-p))
+         (eager-namespaces (and deferred-p (responses--eager-namespaces options)))
+         (wire-tools       (responses--project-wire-tools
+                            provider tools :deferred-p deferred-p :eager-namespaces eager-namespaces
+                            :search-description (getf options :tool-search-description
+                                                     *provider-tool-search-description*)))
+         (volatile         (mapcar #'responses-developer-message
+                                   (remove-if-not #'non-empty-string-p suffix)))
+         (input            (append
+                            (when (eq placement ':input)
+                              (mapcar #'responses-developer-message
+                                      (remove-if-not #'non-empty-string-p prefix)))
+                            (mapcar (lambda (item)
+                                      (responses--project-wire-input-item
+                                       provider item :deferred-p deferred-p
+                                       :eager-namespaces         eager-namespaces))
+                                    (wire-request-items projection))
+                            volatile))
+         (request          (json-object "model" (wire-request-model projection)
+                                        "input" (coerce input 'vector)
+                                        "tools" wire-tools
+                                        "parallel_tool_calls" yason:false
+                                        "store" yason:false "stream" t)))
     (unless (member placement '(:input :top-level))
       (error 'provider-api-error
              :message (format nil "Unsupported Responses instruction placement ~S."

@@ -217,6 +217,62 @@
                                 (format nil "~(~A~) keeps identical tool definitions"
                                         class))))))))
 
+(defun test-request-deferred-tools ()
+  "Test that Responses declarations and replay agree on eager namespaces."
+  (let* ((provider  (make-instance 'responses-api-provider))
+         (names     '("review" "checkpoint" "lookup"))
+         (tools     (map 'vector
+                         (lambda (name)
+                           (json-object "type" "namespace" "name" name
+                                        "tools" (json-array
+                                                 (json-object "name" "run"
+                                                              "parameters" (json-object)))))
+                         names))
+         (calls     (mapcar (lambda (name)
+                              (json-object "type" "function_call" "call_id" name
+                                           "namespace" name "name" "run" "arguments" "{}"))
+                            names))
+         (expansion (json-object "type" "tool_search_output" "call_id" "search"
+                                 "status" "completed" "execution" "client" "tools" tools)))
+    (dolist (forced-p '(nil t))
+      (let* ((projection (make-instance 'wire-request :model "m"
+                                        :items               (append calls (list expansion))
+                                        :options             (list :deferred-tool-loading-p t
+                                                                   :always-eager-namespaces '("checkpoint")
+                                                                   :tool-choice             (if forced-p
+                                                                                                '("review" "run")
+                                                                                                ':auto))))
+             (request    (provider-request-object provider projection tools))
+             (wire-tools (json-get request "tools"))
+             (wire-input (json-get request "input")))
+        (loop for name in names
+              for item across wire-input
+              for eager-p = (or (string= name "checkpoint")
+                                (and forced-p (string= name "review")))
+              for flat-name = (provider-wire-tool-name provider name "run")
+              for declaration = (find (if eager-p flat-name name) wire-tools
+                                      :key (lambda (tool) (json-get tool "name")) :test #'equal)
+              do (test-assert
+                  (if eager-p
+                      (and (equal (json-get declaration "type") "function")
+                           (equal (json-get item "name") flat-name)
+                           (not (nth-value 1 (json-get-present item "namespace"))))
+                      (and (equal (json-get declaration "type") "namespace")
+                           (eq (json-get (aref (json-get declaration "tools") 0)
+                                         "defer_loading") t)
+                           (equal (json-get item "namespace") name)
+                           (equal (json-get item "name") "run")))
+                  "Eager functions replay by wire name and deferred functions by namespace."))
+        (test-assert
+         (equal (map 'list (lambda (entry) (json-get entry "name"))
+                     (json-get (aref wire-input (length calls)) "tools"))
+                (if forced-p '("lookup") '("review" "lookup")))
+         "Tool search replay only expands deferred namespaces.")
+        (when forced-p
+          (test-assert (equal (json-get (json-get request "tool_choice") "name")
+                              (provider-wire-tool-name provider "review" "run"))
+                       "The forced choice uses the eager function name."))))))
+
 (defun test-request-strict-tools ()
   "Declare a strict function schema only for a tool that asks for one."
   (flet ((namespaces (&rest declaration)
@@ -318,6 +374,7 @@
   (test-request-transport-conditions)
   (test-request-cleanup-failure-precedence)
   (test-request-tool-choice)
+  (test-request-deferred-tools)
   (test-request-strict-tools)
   (test-request-suffix-follows-history)
   (test-request-volatile-tail)
