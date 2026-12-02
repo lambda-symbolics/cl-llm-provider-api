@@ -325,6 +325,14 @@ for another endpoint with the same object-root restriction.
 
 ** Deferred namespaces and tool search
 
+Set =:DEFERRED-TOOL-LOADING-P= in the options of a Responses =WIRE-REQUEST=
+if the endpoint supports deferred namespaces. Pass a list of namespace names
+in =:ALWAYS-EAGER-NAMESPACES= to declare those functions upfront. If you force
+a tool with =:TOOL-CHOICE=, the namespace of that tool is also declared upfront.
+Calls to eager functions are replayed under the same wire names as their declarations.
+Calls to deferred functions keep their namespace. Use =:TOOL-SEARCH-DESCRIPTION=
+to set the description of the client tool search tool.
+
 =PROVIDER-DEFERRED-WIRE-TOOLS= declares every namespace with
 =defer_loading= functions and adds one client-executed =tool_search= tool
 (=PROVIDER-TOOL-SEARCH-TOOL=, with a host description). When the model answers
