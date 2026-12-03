@@ -296,12 +296,16 @@ before emitting detached wire values."
   (declare (ignore provider))
   (equal (json-get value "type") "image_url"))
 
-(defmethod request-analysis--image-location-p ((provider responses-api-provider) path)
-  "Recognize images only in the encoder's history/content part positions."
+(defmethod request-analysis--image-location-p ((provider responses-api-provider) path owner)
+  "Recognize Responses content parts and direct image parts of function outputs in history."
   (declare (ignore provider))
-  (request-analysis--content-image-location-p path "input" "content"))
+  (or (request-analysis--content-image-location-p path "input" "content")
+      (destructuring-bind (&optional part field item &rest request-path) path
+        (and (integerp part) (equal field "output") (integerp item)
+             (or (null request-path) (equal request-path '("input")))
+             (equal (json-get owner "type") "function_call_output")))))
 
-(defmethod request-analysis--image-location-p ((provider chat-completions-provider) path)
+(defmethod request-analysis--image-location-p ((provider chat-completions-provider) path owner)
   "Recognize images only in the encoder's history/content part positions."
-  (declare (ignore provider))
+  (declare (ignore provider owner))
   (request-analysis--content-image-location-p path "messages" "content"))

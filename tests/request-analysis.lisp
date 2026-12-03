@@ -75,6 +75,40 @@
              "fingerprints retain a digest and encoded count without prompt text")))
   nil)
 
+(defun test-request-analysis-responses-tool-images ()
+  "Test that direct Responses tool-output images receive the allowance."
+  (let* ((provider (make-instance 'request-analysis-test-responses))
+         (image    (json-object "type" "input_image" "image_url"
+                                (make-string 1000 :initial-element #\a)))
+         (nested   (json-object "payload" image))
+         (item     (json-object "type" "function_call_output" "output"
+                                (vector image nested image)))
+         (history  (vector item))
+         (request  (json-object "input" history))
+         (baseline (vector (json-object "type" "function_call_output" "output"
+                                        (vector (json-object) nested (json-object))))))
+    (flet ((check (value description)
+             (cl-llm-provider-api/tests::check value description)))
+      (loop for value in (list history request)
+            for reference in (list baseline (json-object "input" baseline))
+            do (let ((expected (+ (provider-request-characters provider reference) (* 2 (- 40 2)))))
+                 (check (equal (list expected t)
+                               (multiple-value-list
+                                (provider-request-characters provider value :image-characters 40)))
+                        "only the two direct tool images receive the allowance"))
+               (check (> (provider-request-characters provider value) 3000)
+                      "without an allowance, all image URLs count in full"))
+      (dolist (value (list (json-object "metadata" history)
+                           (vector (json-object "type" "message" "output" (vector image)))
+                           (vector (json-object "type" "function_call_output" "output"
+                                                (vector (json-object "type" "image_url" "image_url" "opaque"))))))
+        (check (equal (multiple-value-list (provider-request-characters provider value))
+                      (multiple-value-list
+                       (provider-request-characters provider value :image-characters 40)))
+               "image-shaped JSON outside Responses tool image positions counts in full"))
+      (check (eq (aref (json-get item "output") 0) image)
+             "character analysis does not modify the request"))))
+
 (defun test-request-analysis ()
   "Exercise declared wire shapes, opaque fallbacks, detached copies and image uncertainty."
   (test-cache-wire-plan)
@@ -204,6 +238,7 @@
                    (provider-request-characters provider value)))
            "character weights and encrypted uncertainty are independent of host token policy")))))
   (test-request-analysis-payload-boundaries)
+  (test-request-analysis-responses-tool-images)
   t)
 
 (defun test-request-analysis-payload-boundaries ()

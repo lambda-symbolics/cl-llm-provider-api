@@ -470,7 +470,7 @@ of the CALLS; a response with calls continues the turn."
                       (and (stringp mime) (uiop:string-prefix-p "image/" mime))))
                   '("inlineData" "fileData")))))
 
-(defmethod request-analysis--image-location-p ((provider gemini-generate-content-provider) path)
+(defmethod request-analysis--image-location-p ((provider gemini-generate-content-provider) path owner)
   "Recognize images only in the encoder's history/content part positions."
-  (declare (ignore provider))
+  (declare (ignore provider owner))
   (request-analysis--content-image-location-p path "contents" "parts"))

@@ -146,17 +146,21 @@ tail do not change its reusable prefix; truncation does. Retain no prompt text."
 (defun provider-request-characters (provider value &key image-characters)
   "Return encoded character weight and non-text uncertainty.
 IMAGE-CHARACTERS is the host allowance for an image at a declared wire position.
+The allowance is applied to direct image parts of Responses function outputs
+in history.
 Count arbitrary nested JSON in full, including image-shaped tool payloads."
-  (labels ((walk (value path)
+  (labels ((walk (value path owner)
              (typecase value
                (hash-table
                 (let ((image-p (provider-request-image-p provider value)))
-                  (if (and image-p image-characters (request-analysis--image-location-p provider path))
+                  (if (and image-p image-characters
+                           (request-analysis--image-location-p provider path owner))
                       (values image-characters t)
                       (let ((characters 2) (non-text-p image-p))
                         (maphash
                          (lambda (key item)
-                           (multiple-value-bind (count uncertain-p) (walk item (cons key path))
+                           (multiple-value-bind (count uncertain-p)
+                               (walk item (cons key path) value)
                              (incf characters (+ 4 (length (princ-to-string key)) count))
                              (when (or uncertain-p (equal key "encrypted_content"))
                                (setf non-text-p t))))
@@ -167,13 +171,14 @@ Count arbitrary nested JSON in full, including image-shaped tool payloads."
                (vector
                 (let ((characters 2) (non-text-p nil))
                   (loop for item across value for index from 0
-                        do (multiple-value-bind (count uncertain-p) (walk item (cons index path))
+                        do (multiple-value-bind (count uncertain-p)
+                               (walk item (cons index path) owner)
                              (incf characters (1+ count))
                              (when uncertain-p (setf non-text-p t))))
                   (values characters non-text-p)))
                (t
                 (values (length (princ-to-string value)) nil)))))
-    (walk value nil)))
+    (walk value nil nil)))
 
 (defun request-analysis--path-value (object path)
   "Read a field/index PATH, returning NIL for absent objects or array positions."
@@ -265,12 +270,13 @@ Count arbitrary nested JSON in full, including image-shaped tool payloads."
           (remhash field object))))
   object)
 
-(defgeneric request-analysis--image-location-p (provider path)
-  (:documentation "Return whether reverse PATH identifies an encoder-declared image part."))
+(defgeneric request-analysis--image-location-p (provider path owner)
+  (:documentation "Return whether reverse PATH identifies an encoder-declared image part.
+OWNER is the nearest enclosing JSON object, if any."))
 
-(defmethod request-analysis--image-location-p ((provider model-provider) path)
+(defmethod request-analysis--image-location-p ((provider model-provider) path owner)
   "Count unknown wire objects in full, including root image-shaped JSON."
-  (declare (ignore provider path))
+  (declare (ignore provider path owner))
   nil)
 
 (defun request-analysis--content-image-location-p (path history-field part-field)
