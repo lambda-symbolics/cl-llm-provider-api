@@ -367,7 +367,10 @@ the registry's unique-name dispatch."
 
 (defmethod provider-consume-stream
            ((provider chat-completions-provider) stream event-callback &key headers)
-  "Consume a Chat Completions SSE stream into a provider result."
+  "Consume a Chat Completions SSE stream into a provider result.
+
+  A validated finish reason ends the generation; a transport that closes
+  afterwards completes the response."
   (let ((response-id      nil)
         (metadata         (make-instance 'provider-response-metadata))
         (usage            nil)
@@ -380,8 +383,10 @@ the registry's unique-name dispatch."
           for data = (provider--read-sse-data stream headers)
           do (cond
               ((eq data *sse-end-of-stream*)
-               (provider--signal-stream-interruption headers
-                "The provider stream closed before the [DONE] marker."))
+               (if finish-reason
+                   (setf completed-p t)
+                   (provider--signal-stream-interruption headers
+                    "The provider stream closed before a validated finish reason.")))
               ((string= data "[DONE]")
                (if finish-reason
                    (setf completed-p t)
