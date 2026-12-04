@@ -55,19 +55,15 @@ A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
                      (provider-wire-tools provider (remove-if-not #'eager-p tools))))
       (provider-wire-tools provider tools)))
 
-(defun responses--project-wire-input-item (provider item &key deferred-p eager-namespaces)
-  "Return ITEM in the request wire format for PROVIDER."
-  (cond
-    ((and deferred-p (json-object-p item)
-          (json-string= (json-get item "type") "tool_search_output"))
-     (provider-tool-search-output-replay item :eager-namespaces eager-namespaces))
-    ((and deferred-p (json-object-p item)
-          (clinker-transcript:function-call-item-p item)
-          (non-empty-string-p (json-get item "namespace"))
-          (not (member (json-get item "namespace") eager-namespaces :test #'equal)))
-     item)
-    (t
-     (provider-wire-input-item provider item))))
+(defun responses--project-wire-input-item (provider item &key deferred-p always-eager-namespaces)
+  "Encode historical ITEM independently of the current forced tool choice."
+  (if (and deferred-p (json-object-p item)
+           (clinker-transcript:function-call-item-p item)
+           (non-empty-string-p (json-get item "namespace"))
+           (not (responses--historical-wire-name provider item))
+           (not (member (json-get item "namespace") always-eager-namespaces :test #'equal)))
+      (responses--without-wire-name item)
+      (provider-wire-input-item provider item)))
 
 (defmethod provider-request-object
     ((provider responses-api-provider) (projection wire-request) (tools vector)
@@ -97,8 +93,9 @@ from one request to the next."
                                       (remove-if-not #'non-empty-string-p prefix)))
                             (mapcar (lambda (item)
                                       (responses--project-wire-input-item
-                                       provider item :deferred-p deferred-p
-                                       :eager-namespaces         eager-namespaces))
+                                        provider item :deferred-p deferred-p
+                                        :always-eager-namespaces
+                                        (getf options :always-eager-namespaces)))
                                     (wire-request-items projection))
                             volatile))
          (request          (json-object "model" (wire-request-model projection)

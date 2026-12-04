@@ -218,7 +218,7 @@
                                         class))))))))
 
 (defun test-request-deferred-tools ()
-  "Test that Responses declarations and replay agree on eager namespaces."
+  "Apply forced choice to declarations without rewriting historical calls or search output."
   (let* ((provider  (make-instance 'responses-api-provider))
          (names     '("review" "checkpoint" "lookup"))
          (tools     (map 'vector
@@ -233,7 +233,9 @@
                                            "namespace" name "name" "run" "arguments" "{}"))
                             names))
          (expansion (json-object "type" "tool_search_output" "call_id" "search"
-                                 "status" "completed" "execution" "client" "tools" tools)))
+                                  "status" "completed" "execution" "client"
+                                  "tools" (remove "checkpoint" tools :test #'equal
+                                                  :key                     (lambda (entry) (json-get entry "name"))))))
     (dolist (forced-p '(nil t))
       (let* ((projection (make-instance 'wire-request :model "m"
                                         :items               (append calls (list expansion))
@@ -254,20 +256,23 @@
                                       :key (lambda (tool) (json-get tool "name")) :test #'equal)
               do (test-assert
                   (if eager-p
-                      (and (equal (json-get declaration "type") "function")
-                           (equal (json-get item "name") flat-name)
-                           (not (nth-value 1 (json-get-present item "namespace"))))
+                      (equal (json-get declaration "type") "function")
                       (and (equal (json-get declaration "type") "namespace")
                            (eq (json-get (aref (json-get declaration "tools") 0)
-                                         "defer_loading") t)
-                           (equal (json-get item "namespace") name)
+                                         "defer_loading") t)))
+                  "Current eager and deferred declarations follow the forced choice.")
+                 (test-assert
+                  (if (string= name "checkpoint")
+                      (and (equal (json-get item "name") flat-name)
+                           (not (nth-value 1 (json-get-present item "namespace"))))
+                      (and (equal (json-get item "namespace") name)
                            (equal (json-get item "name") "run")))
-                  "Eager functions replay by wire name and deferred functions by namespace."))
+                  "Only the always-eager legacy call replays under a flat name."))
         (test-assert
          (equal (map 'list (lambda (entry) (json-get entry "name"))
                      (json-get (aref wire-input (length calls)) "tools"))
-                (if forced-p '("lookup") '("review" "lookup")))
-         "Tool search replay only expands deferred namespaces.")
+                '("review" "lookup"))
+         "Tool search replay preserves the stored private namespaces.")
         (when forced-p
           (test-assert (equal (json-get (json-get request "tool_choice") "name")
                               (provider-wire-tool-name provider "review" "run"))
