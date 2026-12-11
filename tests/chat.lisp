@@ -162,10 +162,112 @@
                  "canonical dotted echoes recover their namespace"))
   nil)
 
+(defclass test-openrouter-chat-provider (chat-completions-provider)
+  ()
+  (:documentation "An offline OpenRouter Chat Completions provider."))
+
+(defmethod provider-family ((provider test-openrouter-chat-provider))
+  "Identify the offline OpenRouter family."
+  (declare (ignore provider))
+  ':openrouter)
+
+(defun test-openrouter-chat-reasoning-details ()
+  "Test that OpenRouter reasoning details survive streaming and assistant replay in order."
+  (let* ((provider (make-instance 'test-openrouter-chat-provider))
+         (detail-a (json-object "id" "repeat" "index" 8 "type" "reasoning.encrypted" "data" "opaque"))
+         (detail-b (json-object "id" "repeat" "index" 8 "extra" (json-array (json-object "unknown" nil))))
+         (expected (json-encode (vector detail-a detail-b detail-a))))
+    (labels ((consume (deltas &key (finish "stop") callback message)
+               "Consume DELTAS and an optional terminal MESSAGE without transport."
+               (let ((source (with-output-to-string (stream)
+                               (dolist (delta deltas)
+                                 (write-string (test-sse-event-string
+                                                (openai-compatible-provider-tests--stream-event delta "router"))
+                                               stream))
+                               (write-string
+                                (test-sse-event-string
+                                 (json-object "choices"
+                                  (json-array (json-object "message" message "finish_reason" finish))))
+                                stream)
+                               (format stream "data: [DONE]~%~%"))))
+                 (provider-consume-stream provider (make-string-input-stream source) (or callback #'identity))))
+
+             (replay (items &optional (target provider))
+               "Return the actual encoded messages for ITEMS and TARGET."
+               (json-get (provider-request-object target (make-instance 'wire-request :model "m" :items items) #())
+                         "messages"))
+
+             (rejected-p (condition-type &rest chunks)
+               "Return true if CHUNKS fail with CONDITION-TYPE before any item is emitted."
+               (let ((emitted-p nil))
+                 (handler-case
+                     (progn
+                       (consume (mapcar (lambda (value) (json-object "reasoning_details" value)) chunks)
+                                :callback (lambda (event)
+                                            (when (typep event 'provider-item-event) (setf emitted-p t))))
+                       nil)
+                   (provider-error (condition)
+                     (and (typep condition condition-type) (not emitted-p)))))))
+      (let* ((tool   (json-object "index" 0 "id" "call-or" "function"
+                       (json-object "name" "read" "arguments" "{}")))
+             (result (consume (list (json-object "reasoning" "plain " "reasoning_details" (vector detail-a detail-b))
+                                    (json-object "reasoning" "text" "reasoning_details" (vector detail-a))
+                                    (json-object "content" "Run it." "tool_calls" (vector tool)))
+                              :finish "tool_calls"))
+             (items  (provider-result-output-items result))
+             (stored (first items))
+             (output (json-object "type" "function_call_output" "call_id" "call-or" "output" "Done."))
+             (wire   (replay (append items (list output))))
+             (answer (aref wire 1)))
+        (test-assert (and (clinker-transcript:family-private-item-p stored)
+                          (equal (json-get stored "content") "plain text")
+                          (equal (json-encode (json-get stored "reasoning_details")) expected))
+                     "the full streamed sequence is private, ordered and separate from plaintext")
+        (test-assert (and (= (length wire) 3)
+                          (equal (json-get (aref (json-get answer "content") 0) "text") "Run it.")
+                          (equal (json-get answer "reasoning_content") "plain text")
+                          (equal (json-encode (json-get answer "reasoning_details")) expected)
+                          (equal (json-get (aref (json-get answer "tool_calls") 0) "id") "call-or")
+                          (equal (json-get (aref wire 2) "tool_call_id") "call-or"))
+                     "the reasoning and visible text accompany the original assistant call on replay")
+        (test-assert (notany (lambda (message) (json-get message "reasoning_details"))
+                             (replay items (make-instance 'chat-completions-provider)))
+                     "other Chat Completions providers do not encode OpenRouter reasoning details"))
+      (dolist (content '(nil "Answer without a call."))
+        (let* ((result (consume nil :message (json-object "content" content "reasoning_details" (vector detail-a))))
+               (items  (provider-result-output-items result))
+               (wire   (replay items))
+               (answer (aref wire 1)))
+          (test-assert (and (= (length wire) 2)
+                            (if content
+                                (equal (json-get (aref (json-get answer "content") 0) "text") content)
+                                (equal (json-get answer "content") ""))
+                            (not (nth-value 1 (gethash "content" (first items))))
+                            (equal (json-encode (json-get answer "reasoning_details")) (json-encode (vector detail-a))))
+                       "details-only and ordinary assistant responses replay without invented plaintext reasoning")))
+      (dolist (malformed (list nil "not an array" (json-object) (vector detail-a 42)))
+        (test-assert (rejected-p 'provider-protocol-error malformed)
+                     "invalid detail arrays and elements fail before any provider item is emitted"))
+      (let ((*openrouter-reasoning-detail-limit* 2))
+        (test-assert (rejected-p 'response-stream-limit-error (vector detail-a) (vector detail-b detail-a))
+                     "the object limit applies across SSE events"))
+      (let* ((nested                                   (json-object "extra" (vector (json-object "string" "ééé"))))
+             (bytes                                    (length (babel:string-to-octets (json-encode (vector nested nested)) :encoding ':utf-8)))
+             (*openrouter-reasoning-detail-byte-limit* bytes))
+        (test-assert (typep (consume (list (json-object "reasoning_details" (vector nested))
+                                          (json-object "reasoning_details" (vector nested))))
+                            'provider-result)
+                     "a compact UTF-8 array that exactly fills the budget is accepted")
+        (decf *openrouter-reasoning-detail-byte-limit*)
+        (test-assert (rejected-p 'response-stream-limit-error (vector nested) (vector nested))
+                     "the UTF-8 limit includes nested fields, multibyte text and array punctuation"))))
+  nil)
+
 (defun run-chat-tests ()
   "Run Chat Completions encoding and streamed terminal fixtures."
   (test-chat-tool-name-recovery)
   (openai-compatible-provider-tests--object-parameters)
+  (test-openrouter-chat-reasoning-details)
   (let ((provider (make-instance 'chat-completions-provider)))
     (let* ((call-a
             (json-object "type" "function_call" "call_id" "call-a" "namespace" "fs"

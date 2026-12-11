@@ -148,24 +148,26 @@ is the complete projected durable source prefix, including shared items; an
 explicit NIL means no durable history. Cache only whole unchanged wire messages.
 Return the request and the count of volatile history and suffix messages."
   (declare (ignore goal-context compaction-p))
-  (let* ((options  (wire-request-options projection))
-         (context  (openai-compatible--chat-context-message
-                    (wire-request-suffix projection)))
-         (system   (openai-compatible--chat-system-message
-                    (wire-request-prefix projection)))
-         (items    (append (getf options :shared-items) (wire-request-items projection)))
-         (history  (openai-compatible--chat-input-messages
-                    (append items (getf options :ephemeral-items))))
-         (durable  (openai-compatible--chat-input-messages
-                    (getf options :durable-items items)))
-         (stable   (request--shared-chat-prefix durable history))
-         (shared   (request--shared-chat-prefix
-                    (openai-compatible--chat-input-messages (getf options :shared-items))
-                    history))
-         (fields   (getf options :cache-breakpoint-fields))
-         (messages (append (list system) history (when context (list context))))
-         (request  (json-object "model" (wire-request-model projection)
-                                "messages" (coerce messages 'vector) "stream" t)))
+  (let* ((options      (wire-request-options projection))
+         (openrouter-p (eq (provider-family provider) ':openrouter))
+         (context      (openai-compatible--chat-context-message
+                        (wire-request-suffix projection)))
+         (system       (openai-compatible--chat-system-message
+                        (wire-request-prefix projection)))
+         (items        (append (getf options :shared-items) (wire-request-items projection)))
+         (history      (openai-compatible--chat-input-messages
+                        (append items (getf options :ephemeral-items)) :openrouter-p openrouter-p))
+         (durable      (openai-compatible--chat-input-messages
+                        (getf options :durable-items items) :openrouter-p openrouter-p))
+         (stable       (request--shared-chat-prefix durable history))
+         (shared       (request--shared-chat-prefix
+                        (openai-compatible--chat-input-messages
+                         (getf options :shared-items) :openrouter-p openrouter-p)
+                        history))
+         (fields       (getf options :cache-breakpoint-fields))
+         (messages     (append (list system) history (when context (list context))))
+         (request      (json-object "model" (wire-request-model projection)
+                                    "messages" (coerce messages 'vector) "stream" t)))
     (when fields
       (openai-compatible--chat-cache-breakpoint system fields)
       (loop for message in (reverse (subseq history 0 (min shared stable)))
