@@ -319,15 +319,17 @@
   ':top-level)
 
 (defun test-request-suffix-follows-history ()
-  "Keep the instructions field free of suffix texts, whatever the request is for."
+  "Test that Responses places suffix texts according to the request layout."
   (let ((provider (make-instance 'test-top-level-instructions-provider))
         (items    (list (json-object "type" "message" "role" "user" "content" "go"))))
-    (flet ((encode (suffix compaction-p)
+    (flet ((encode (suffix compaction-p &optional placement)
              "Encode ITEMS with SUFFIX as an ordinary or a compaction request."
              (provider-request-object
               provider
               (make-instance 'wire-request :model "m" :items items
-                                           :prefix (list "stable") :suffix suffix)
+                                           :prefix (list "stable") :suffix suffix
+                                           :options (when placement
+                                                      (list :responses-instructions-placement placement)))
               #() :compaction-p compaction-p)))
       (let ((plain    (encode nil nil))
             (ordinary (encode (list "goal") nil))
@@ -340,7 +342,22 @@
         (test-assert (every (lambda (request)
                               (= 2 (length (json-get request "input"))))
                             (list ordinary compact))
-                     "each suffix text follows the history as one developer message")))))
+                     "each suffix text follows the history as one developer message"))
+      (let ((placement ':input-prefix-and-top-level-suffix)
+            (input     (coerce (cons (responses-developer-message "stable") items) 'vector)))
+        (dolist (case (list (list nil nil nil)
+                            (list '("goal" "turn" "request") nil (format nil "goal~2%turn~2%request"))
+                            (list '("compact now") t "compact now")))
+          (destructuring-bind (suffix compaction-p instructions) case
+            (multiple-value-bind (request volatile) (encode suffix compaction-p placement)
+              (test-assert (string= (json-encode input) (json-encode (json-get request "input")))
+                           "the opted-in layout prepends the base and preserves the history")
+              (test-assert (if instructions
+                               (equal instructions (json-get request "instructions"))
+                               (not (nth-value 1 (gethash "instructions" request))))
+                           "the opted-in layout puts only the joined suffix in instructions")
+              (test-assert (zerop volatile)
+                           "top-level instructions do not count as volatile input items"))))))))
 
 (defun test-request-volatile-tail ()
   "Count the trailing sequence items that change per request, on every wire format."

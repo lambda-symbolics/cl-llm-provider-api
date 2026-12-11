@@ -10,7 +10,7 @@
    (prefix :initarg :prefix :reader wire-request-prefix :initform nil :type list
            :documentation "Stable instruction texts preceding the history.")
    (suffix :initarg :suffix :reader wire-request-suffix :initform nil :type list
-           :documentation "Request-local instruction texts following the history.")
+           :documentation "Request-local instruction texts separate from durable history.")
    (options :initarg :options :reader wire-request-options :initform nil :type list
             :documentation "Wire options as a keyword property list."))
   (:documentation "An application-independent projection for a provider request."))
@@ -70,13 +70,16 @@ A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
      &key goal-context compaction-p)
   "Encode projected Responses input, instructions, tools, and model options.
 
-The suffix texts always follow the history as developer messages, so requests
-that differ only in their suffix share their instructions, tools and history.
-Return the request and the count of those trailing messages, which change
-from one request to the next."
+By default, the provider selects where to put the prefix. The suffix follows
+history as developer messages. The :RESPONSES-INSTRUCTIONS-PLACEMENT value
+:INPUT-PREFIX-AND-TOP-LEVEL-SUFFIX puts the prefix in leading developer messages
+and the suffix in the top-level instructions field. Return the request and the
+number of trailing input messages added for the suffix."
   (declare (ignore goal-context compaction-p))
   (let* ((options          (wire-request-options projection))
-         (placement        (provider-responses-instructions-placement provider))
+         (placement        (or (getf options :responses-instructions-placement)
+                               (provider-responses-instructions-placement provider)))
+         (suffix-field-p   (eq placement ':input-prefix-and-top-level-suffix))
          (prefix           (wire-request-prefix projection))
          (suffix           (wire-request-suffix projection))
          (deferred-p       (getf options :deferred-tool-loading-p))
@@ -85,10 +88,11 @@ from one request to the next."
                             provider tools :deferred-p deferred-p :eager-namespaces eager-namespaces
                             :search-description (getf options :tool-search-description
                                                      *provider-tool-search-description*)))
-         (volatile         (mapcar #'responses-developer-message
-                                   (remove-if-not #'non-empty-string-p suffix)))
+         (volatile         (unless suffix-field-p
+                             (mapcar #'responses-developer-message
+                                     (remove-if-not #'non-empty-string-p suffix))))
          (input            (append
-                            (when (eq placement ':input)
+                            (when (or suffix-field-p (eq placement ':input))
                               (mapcar #'responses-developer-message
                                       (remove-if-not #'non-empty-string-p prefix)))
                             (mapcar (lambda (item)
@@ -103,12 +107,17 @@ from one request to the next."
                                         "tools" wire-tools
                                         "parallel_tool_calls" yason:false
                                         "store" yason:false "stream" t)))
-    (unless (member placement '(:input :top-level))
+    (unless (member placement '(:input :top-level :input-prefix-and-top-level-suffix))
       (error 'provider-api-error
              :message (format nil "Unsupported Responses instruction placement ~S."
                               placement)))
-    (when (eq placement ':top-level)
-      (setf (gethash "instructions" request) (responses-standard-instructions prefix)))
+    (cond
+      ((eq placement ':top-level)
+       (setf (gethash "instructions" request) (responses-standard-instructions prefix)))
+      (suffix-field-p
+       (let ((instructions (responses-standard-instructions suffix)))
+         (when (non-empty-string-p instructions)
+           (setf (gethash "instructions" request) instructions)))))
     (when (plusp (length wire-tools))
       (setf (gethash "tool_choice" request)
             (let ((forced (wire-request-forced-tool provider projection)))
