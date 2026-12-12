@@ -18,8 +18,100 @@
   (declare (ignore provider))
   t)
 
+(defun test-cache-wire-plan ()
+  "Compare wire fingerprints, changed fields, markers and bounded histories."
+  (flet ((check (value description)
+           (cl-llm-provider-api/tests::check value description)))
+    (labels ((request (&key (tools "read") (texts '("a" "b" "c")) ttl)
+               (let ((messages
+                       (mapcar (lambda (text)
+                                 (json-object "role" "user" "content"
+                                              (vector (json-object "type" "text" "text" text))))
+                               texts)))
+                 (setf (gethash "cache_control" (aref (json-get (first (last messages)) "content") 0))
+                       (if ttl (json-object "type" "ephemeral" "ttl" ttl)
+                           (json-object "type" "ephemeral")))
+                 (json-object "model" "test" "tools" (vector (json-object "name" tools))
+                              "messages" (coerce messages 'vector)))))
+      (let* ((provider (make-instance 'anthropic-messages-provider))
+             (base     (provider-cache-wire-plan provider (request))))
+        (check (and (equal (mapcar #'first (getf base :fields)) '("model" "tools"))
+                    (= (length (getf base :items)) 3)
+                    (equal (getf base :breakpoints) '((("messages" 2 "content" 0) nil))))
+               "a plan fingerprints fields, items and cache markers")
+        (dolist (case '((() nil nil nil)
+                        ((:texts ("a" "b" "c" "d")) nil 2 t)
+                        ((:texts ("a" "x" "c")) nil 1 nil)
+                        ((:texts ("a" "b")) nil 1 t)
+                        ((:tools "write") ("tools") nil nil)
+                        ((:ttl "1h") nil 2 t)))
+          (destructuring-bind (arguments fields first-changed moved-p) case
+            (let ((change (provider-cache-wire-change
+                           base (provider-cache-wire-plan provider (apply #'request arguments)))))
+              (check (and (equal (getf change :fields) fields)
+                          (eql (getf change :first-changed-item) first-changed)
+                          (eq (getf change :breakpoints-moved-p) moved-p))
+                     "wire changes identify edited fields, items and markers"))))
+        (check (null (provider-cache-wire-change nil base)) "an initial request has no change")
+        (flet ((plain (texts &key (volatile-items 0))
+                 (provider-cache-wire-plan
+                  provider (json-object "model" "test" "messages"
+                                        (map 'vector (lambda (text) (json-object "role" "user" "content" text)) texts))
+                  :volatile-items volatile-items)))
+          (let ((bounded (plain '("a" "b" "c") :volatile-items 1)))
+            (check (and (= (getf base :prefix-items) 3) (= (getf bounded :prefix-items) 2))
+                   "a volatile tail shortens the reusable prefix")
+            (dolist (case '((("a" "b" "c" "d") nil) (("a" "b" "x") nil)
+                            (("a" "y" "c") 1) (("a") 1)))
+              (destructuring-bind (texts first-changed) case
+                (check (eql (getf (provider-cache-wire-change bounded (plain texts)) :first-changed-item)
+                            first-changed)
+                       "only edits within the reusable prefix invalidate its history")))))))
+    (let* ((value       (json-object "content" "private prompt"))
+           (fingerprint (provider-request-fingerprint value)))
+      (check (and (= 64 (length (first fingerprint)))
+                  (= (length (json-encode value)) (second fingerprint))
+                  (not (search "private prompt" (prin1-to-string fingerprint))))
+             "fingerprints retain a digest and encoded count without prompt text")))
+  nil)
+
+(defun test-request-analysis-responses-tool-images ()
+  "Test that direct Responses tool-output images receive the allowance."
+  (let* ((provider (make-instance 'request-analysis-test-responses))
+         (image    (json-object "type" "input_image" "image_url"
+                                (make-string 1000 :initial-element #\a)))
+         (nested   (json-object "payload" image))
+         (item     (json-object "type" "function_call_output" "output"
+                                (vector image nested image)))
+         (history  (vector item))
+         (request  (json-object "input" history))
+         (baseline (vector (json-object "type" "function_call_output" "output"
+                                        (vector (json-object) nested (json-object))))))
+    (flet ((check (value description)
+             (cl-llm-provider-api/tests::check value description)))
+      (loop for value in (list history request)
+            for reference in (list baseline (json-object "input" baseline))
+            do (let ((expected (+ (provider-request-characters provider reference) (* 2 (- 40 2)))))
+                 (check (equal (list expected t)
+                               (multiple-value-list
+                                (provider-request-characters provider value :image-characters 40)))
+                        "only the two direct tool images receive the allowance"))
+               (check (> (provider-request-characters provider value) 3000)
+                      "without an allowance, all image URLs count in full"))
+      (dolist (value (list (json-object "metadata" history)
+                           (vector (json-object "type" "message" "output" (vector image)))
+                           (vector (json-object "type" "function_call_output" "output"
+                                                (vector (json-object "type" "image_url" "image_url" "opaque"))))))
+        (check (equal (multiple-value-list (provider-request-characters provider value))
+                      (multiple-value-list
+                       (provider-request-characters provider value :image-characters 40)))
+               "image-shaped JSON outside Responses tool image positions counts in full"))
+      (check (eq (aref (json-get item "output") 0) image)
+             "character analysis does not modify the request"))))
+
 (defun test-request-analysis ()
   "Exercise declared wire shapes, opaque fallbacks, detached copies and image uncertainty."
+  (test-cache-wire-plan)
   (flet ((check (value description)
            "Count a public library contract assertion."
            (cl-llm-provider-api/tests::check value description)))
@@ -146,6 +238,7 @@
                    (provider-request-characters provider value)))
            "character weights and encrypted uncertainty are independent of host token policy")))))
   (test-request-analysis-payload-boundaries)
+  (test-request-analysis-responses-tool-images)
   t)
 
 (defun test-request-analysis-payload-boundaries ()

@@ -38,6 +38,59 @@ Unknown transports report no assumed markers."))
 (defgeneric provider-request-image-p (provider value)
   (:documentation "Return whether JSON object VALUE represents image input for PROVIDER."))
 
+(defun provider-request-fingerprint (value)
+  "Return VALUE's JSON digest and character count without retaining prompt text."
+  (let ((text (json-encode value)))
+    (list (ironclad:byte-array-to-hex-string
+           (ironclad:digest-sequence :sha256 (babel:string-to-octets text :encoding :utf-8)))
+          (length text))))
+
+(defun provider-cache-wire-plan (provider request &key (volatile-items 0))
+  "Fingerprint the final REQUEST, keeping only digests, counts and cache marker metadata.
+FIELDS are sorted by name. ITEMS follow the declared wire history; PREFIX-ITEMS
+excludes the volatile tail. Unknown transports retain opaque fields without
+assuming history or marker semantics."
+  (let ((body (provider-request-body provider request)))
+    (multiple-value-bind (history sequence) (provider-request-history provider request)
+      (let ((items (and history (map 'list #'provider-request-fingerprint history))))
+        (list :fields
+              (sort (loop for name being the hash-keys of body using (hash-value value)
+                          unless (equal name sequence)
+                            collect (cons name (provider-request-fingerprint value)))
+                    #'string< :key #'first)
+              :items        items
+              :prefix-items (max 0 (- (length items) volatile-items))
+              :breakpoints  (provider-request-cache-breakpoints provider request))))))
+
+(defun provider-cache-wire-change (previous current)
+  "Describe fields, reusable-prefix changes and marker movement between wire plans.
+Return NIL if a plan is absent. Appends and changes confined to the old volatile
+tail do not change its reusable prefix; truncation does. Retain no prompt text."
+  (when (and previous current)
+    (let* ((old-fields (getf previous :fields))
+           (new-fields (getf current :fields))
+           (old-items  (getf previous :items))
+           (reusable   (subseq old-items 0 (min (getf previous :prefix-items (length old-items))
+                                               (length old-items))))
+           (new-items  (getf current :items))
+           (names      (remove-duplicates (mapcar #'first (append old-fields new-fields))
+                                          :test #'string=)))
+      (list :fields
+            (sort (remove-if (lambda (name)
+                               (equal (assoc name old-fields :test #'string=)
+                                      (assoc name new-fields :test #'string=)))
+                             names)
+                  #'string<)
+            :first-changed-item
+            (or (loop for old in reusable
+                      for new in new-items
+                      for index from 0
+                      unless (equal old new) return index)
+                (and (< (length new-items) (length reusable)) (length new-items)))
+            :items               (length new-items)
+            :breakpoints-moved-p (not (equal (getf previous :breakpoints)
+                                             (getf current :breakpoints)))))))
+
 (defmethod provider-request-body ((provider model-provider) (request hash-table))
   "Keep an unknown request intact."
   (declare (ignore provider))
@@ -93,17 +146,21 @@ Unknown transports report no assumed markers."))
 (defun provider-request-characters (provider value &key image-characters)
   "Return encoded character weight and non-text uncertainty.
 IMAGE-CHARACTERS is the host allowance for an image at a declared wire position.
+The allowance is applied to direct image parts of Responses function outputs
+in history.
 Count arbitrary nested JSON in full, including image-shaped tool payloads."
-  (labels ((walk (value path)
+  (labels ((walk (value path owner)
              (typecase value
                (hash-table
                 (let ((image-p (provider-request-image-p provider value)))
-                  (if (and image-p image-characters (request-analysis--image-location-p provider path))
+                  (if (and image-p image-characters
+                           (request-analysis--image-location-p provider path owner))
                       (values image-characters t)
                       (let ((characters 2) (non-text-p image-p))
                         (maphash
                          (lambda (key item)
-                           (multiple-value-bind (count uncertain-p) (walk item (cons key path))
+                           (multiple-value-bind (count uncertain-p)
+                               (walk item (cons key path) value)
                              (incf characters (+ 4 (length (princ-to-string key)) count))
                              (when (or uncertain-p (equal key "encrypted_content"))
                                (setf non-text-p t))))
@@ -114,13 +171,14 @@ Count arbitrary nested JSON in full, including image-shaped tool payloads."
                (vector
                 (let ((characters 2) (non-text-p nil))
                   (loop for item across value for index from 0
-                        do (multiple-value-bind (count uncertain-p) (walk item (cons index path))
+                        do (multiple-value-bind (count uncertain-p)
+                               (walk item (cons index path) owner)
                              (incf characters (1+ count))
                              (when uncertain-p (setf non-text-p t))))
                   (values characters non-text-p)))
                (t
                 (values (length (princ-to-string value)) nil)))))
-    (walk value nil)))
+    (walk value nil nil)))
 
 (defun request-analysis--path-value (object path)
   "Read a field/index PATH, returning NIL for absent objects or array positions."
@@ -212,12 +270,13 @@ Count arbitrary nested JSON in full, including image-shaped tool payloads."
           (remhash field object))))
   object)
 
-(defgeneric request-analysis--image-location-p (provider path)
-  (:documentation "Return whether reverse PATH identifies an encoder-declared image part."))
+(defgeneric request-analysis--image-location-p (provider path owner)
+  (:documentation "Return whether reverse PATH identifies an encoder-declared image part.
+OWNER is the nearest enclosing JSON object, if any."))
 
-(defmethod request-analysis--image-location-p ((provider model-provider) path)
+(defmethod request-analysis--image-location-p ((provider model-provider) path owner)
   "Count unknown wire objects in full, including root image-shaped JSON."
-  (declare (ignore provider path))
+  (declare (ignore provider path owner))
   nil)
 
 (defun request-analysis--content-image-location-p (path history-field part-field)

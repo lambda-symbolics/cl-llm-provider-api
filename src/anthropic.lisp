@@ -1089,7 +1089,7 @@ final durable message when they were merged into it."
   (declare (ignore provider))
   (equal (json-get value "type") "image"))
 
-(defmethod request-analysis--image-location-p ((provider anthropic-messages-provider) path)
+(defmethod request-analysis--image-location-p ((provider anthropic-messages-provider) path owner)
   "Recognize images only in the encoder's history/content part positions."
-  (declare (ignore provider))
+  (declare (ignore provider owner))
   (request-analysis--content-image-location-p path "messages" "content"))

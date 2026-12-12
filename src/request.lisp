@@ -10,7 +10,7 @@
    (prefix :initarg :prefix :reader wire-request-prefix :initform nil :type list
            :documentation "Stable instruction texts preceding the history.")
    (suffix :initarg :suffix :reader wire-request-suffix :initform nil :type list
-           :documentation "Request-local instruction texts following the history.")
+           :documentation "Request-local instruction texts separate from durable history.")
    (options :initarg :options :reader wire-request-options :initform nil :type list
             :documentation "Wire options as a keyword property list."))
   (:documentation "An application-independent projection for a provider request."))
@@ -55,32 +55,31 @@ A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
                      (provider-wire-tools provider (remove-if-not #'eager-p tools))))
       (provider-wire-tools provider tools)))
 
-(defun responses--project-wire-input-item (provider item &key deferred-p eager-namespaces)
-  "Return ITEM in the request wire format for PROVIDER."
-  (cond
-    ((and deferred-p (json-object-p item)
-          (json-string= (json-get item "type") "tool_search_output"))
-     (provider-tool-search-output-replay item :eager-namespaces eager-namespaces))
-    ((and deferred-p (json-object-p item)
-          (clinker-transcript:function-call-item-p item)
-          (non-empty-string-p (json-get item "namespace"))
-          (not (member (json-get item "namespace") eager-namespaces :test #'equal)))
-     item)
-    (t
-     (provider-wire-input-item provider item))))
+(defun responses--project-wire-input-item (provider item &key deferred-p always-eager-namespaces)
+  "Encode historical ITEM independently of the current forced tool choice."
+  (if (and deferred-p (json-object-p item)
+           (clinker-transcript:function-call-item-p item)
+           (non-empty-string-p (json-get item "namespace"))
+           (not (responses--historical-wire-name provider item))
+           (not (member (json-get item "namespace") always-eager-namespaces :test #'equal)))
+      (responses--without-wire-name item)
+      (provider-wire-input-item provider item)))
 
 (defmethod provider-request-object
     ((provider responses-api-provider) (projection wire-request) (tools vector)
      &key goal-context compaction-p)
   "Encode projected Responses input, instructions, tools, and model options.
 
-The suffix texts always follow the history as developer messages, so requests
-that differ only in their suffix share their instructions, tools and history.
-Return the request and the count of those trailing messages, which change
-from one request to the next."
+By default, the provider selects where to put the prefix. The suffix follows
+history as developer messages. The :RESPONSES-INSTRUCTIONS-PLACEMENT value
+:INPUT-PREFIX-AND-TOP-LEVEL-SUFFIX puts the prefix in leading developer messages
+and the suffix in the top-level instructions field. Return the request and the
+number of trailing input messages added for the suffix."
   (declare (ignore goal-context compaction-p))
   (let* ((options          (wire-request-options projection))
-         (placement        (provider-responses-instructions-placement provider))
+         (placement        (or (getf options :responses-instructions-placement)
+                               (provider-responses-instructions-placement provider)))
+         (suffix-field-p   (eq placement ':input-prefix-and-top-level-suffix))
          (prefix           (wire-request-prefix projection))
          (suffix           (wire-request-suffix projection))
          (deferred-p       (getf options :deferred-tool-loading-p))
@@ -89,16 +88,18 @@ from one request to the next."
                             provider tools :deferred-p deferred-p :eager-namespaces eager-namespaces
                             :search-description (getf options :tool-search-description
                                                      *provider-tool-search-description*)))
-         (volatile         (mapcar #'responses-developer-message
-                                   (remove-if-not #'non-empty-string-p suffix)))
+         (volatile         (unless suffix-field-p
+                             (mapcar #'responses-developer-message
+                                     (remove-if-not #'non-empty-string-p suffix))))
          (input            (append
-                            (when (eq placement ':input)
+                            (when (or suffix-field-p (eq placement ':input))
                               (mapcar #'responses-developer-message
                                       (remove-if-not #'non-empty-string-p prefix)))
                             (mapcar (lambda (item)
                                       (responses--project-wire-input-item
-                                       provider item :deferred-p deferred-p
-                                       :eager-namespaces         eager-namespaces))
+                                        provider item :deferred-p deferred-p
+                                        :always-eager-namespaces
+                                        (getf options :always-eager-namespaces)))
                                     (wire-request-items projection))
                             volatile))
          (request          (json-object "model" (wire-request-model projection)
@@ -106,12 +107,17 @@ from one request to the next."
                                         "tools" wire-tools
                                         "parallel_tool_calls" yason:false
                                         "store" yason:false "stream" t)))
-    (unless (member placement '(:input :top-level))
+    (unless (member placement '(:input :top-level :input-prefix-and-top-level-suffix))
       (error 'provider-api-error
              :message (format nil "Unsupported Responses instruction placement ~S."
                               placement)))
-    (when (eq placement ':top-level)
-      (setf (gethash "instructions" request) (responses-standard-instructions prefix)))
+    (cond
+      ((eq placement ':top-level)
+       (setf (gethash "instructions" request) (responses-standard-instructions prefix)))
+      (suffix-field-p
+       (let ((instructions (responses-standard-instructions suffix)))
+         (when (non-empty-string-p instructions)
+           (setf (gethash "instructions" request) instructions)))))
     (when (plusp (length wire-tools))
       (setf (gethash "tool_choice" request)
             (let ((forced (wire-request-forced-tool provider projection)))
@@ -133,42 +139,49 @@ from one request to the next."
           do (setf (gethash name request) value))
     (values request (length volatile))))
 
+(defun request--shared-chat-prefix (previous current)
+  "Count complete leading messages with identical wire bytes before adding markers."
+  (loop for old in previous
+        for new in current
+        while (string= (json-encode old) (json-encode new))
+        count t))
+
 (defmethod provider-request-object
     ((provider chat-completions-provider) (projection wire-request) (tools vector)
      &key goal-context compaction-p)
   "Encode projected Chat Completions history and model options.
 
-ITEMS is durable history. The :SHARED-ITEMS option holds durable items before
-it that sibling requests repeat, ending at their own cache breakpoint. The
-:EPHEMERAL-ITEMS option holds exchanges that last one response; they follow
-that history, past its cache breakpoint. Return the request and the count of
-trailing messages that encode those exchanges and the suffix texts."
+Encode shared, ordinary and ephemeral source items together so assistant/tool
+exchanges are never split at a cache boundary. :DURABLE-ITEMS, when supplied,
+is the complete projected durable source prefix, including shared items; an
+explicit NIL means no durable history. Cache only whole unchanged wire messages.
+Return the request and the count of volatile history and suffix messages."
   (declare (ignore goal-context compaction-p))
-  (let* ((options  (wire-request-options projection))
-         (context  (openai-compatible--chat-context-message
-                    (wire-request-suffix projection)))
-         (system   (openai-compatible--chat-system-message
-                    (wire-request-prefix projection)))
-         (shared   (openai-compatible--chat-input-messages
-                    (getf options :shared-items)))
-         (history  (openai-compatible--chat-input-messages
-                    (wire-request-items projection)))
-         (volatile (openai-compatible--chat-input-messages
-                    (getf options :ephemeral-items)))
-         (fields   (getf options :cache-breakpoint-fields))
-         (messages (append (list system) shared history volatile
-                           (when context (list context))))
-         (request  (json-object "model" (wire-request-model projection)
-                                "messages" (coerce messages 'vector) "stream" t)))
-    ;; The temporary exchanges and context message change on every request, so
-    ;; a provider's cache breakpoint belongs on the stable system message and
-    ;; at the end of shared and durable history, where the next request's
-    ;; prefix still matches.
+  (let* ((options      (wire-request-options projection))
+         (openrouter-p (eq (provider-family provider) ':openrouter))
+         (context      (openai-compatible--chat-context-message
+                        (wire-request-suffix projection)))
+         (system       (openai-compatible--chat-system-message
+                        (wire-request-prefix projection)))
+         (items        (append (getf options :shared-items) (wire-request-items projection)))
+         (history      (openai-compatible--chat-input-messages
+                        (append items (getf options :ephemeral-items)) :openrouter-p openrouter-p))
+         (durable      (openai-compatible--chat-input-messages
+                        (getf options :durable-items items) :openrouter-p openrouter-p))
+         (stable       (request--shared-chat-prefix durable history))
+         (shared       (request--shared-chat-prefix
+                        (openai-compatible--chat-input-messages
+                         (getf options :shared-items) :openrouter-p openrouter-p)
+                        history))
+         (fields       (getf options :cache-breakpoint-fields))
+         (messages     (append (list system) history (when context (list context))))
+         (request      (json-object "model" (wire-request-model projection)
+                                    "messages" (coerce messages 'vector) "stream" t)))
     (when fields
       (openai-compatible--chat-cache-breakpoint system fields)
-      (loop for message in (reverse shared)
+      (loop for message in (reverse (subseq history 0 (min shared stable)))
             thereis (openai-compatible--chat-cache-breakpoint message fields))
-      (loop for message in (reverse history)
+      (loop for message in (reverse (subseq history 0 stable))
             thereis (openai-compatible--chat-cache-breakpoint message fields)))
     (when (getf options :stream-usage-p t)
       (setf (gethash "stream_options" request)
@@ -187,7 +200,7 @@ trailing messages that encode those exchanges and the suffix texts."
       (setf (gethash (getf options :output-ceiling-field "max_completion_tokens")
                      request)
             (getf options :maximum-output-tokens)))
-    (values request (+ (length volatile) (if context 1 0)))))
+    (values request (+ (- (length history) stable) (if context 1 0)))))
 
 
 ;;;; -- Request Execution --
@@ -291,12 +304,16 @@ before emitting detached wire values."
   (declare (ignore provider))
   (equal (json-get value "type") "image_url"))
 
-(defmethod request-analysis--image-location-p ((provider responses-api-provider) path)
-  "Recognize images only in the encoder's history/content part positions."
+(defmethod request-analysis--image-location-p ((provider responses-api-provider) path owner)
+  "Recognize Responses content parts and direct image parts of function outputs in history."
   (declare (ignore provider))
-  (request-analysis--content-image-location-p path "input" "content"))
+  (or (request-analysis--content-image-location-p path "input" "content")
+      (destructuring-bind (&optional part field item &rest request-path) path
+        (and (integerp part) (equal field "output") (integerp item)
+             (or (null request-path) (equal request-path '("input")))
+             (equal (json-get owner "type") "function_call_output")))))
 
-(defmethod request-analysis--image-location-p ((provider chat-completions-provider) path)
+(defmethod request-analysis--image-location-p ((provider chat-completions-provider) path owner)
   "Recognize images only in the encoder's history/content part positions."
-  (declare (ignore provider))
+  (declare (ignore provider owner))
   (request-analysis--content-image-location-p path "messages" "content"))

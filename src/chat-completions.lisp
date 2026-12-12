@@ -161,10 +161,10 @@ of positive alternatives without mutating the host's validation schema."
    (json-object "name" (openai-compatible--wire-call-name item) "arguments"
     (or (json-get item "arguments") "{}"))))
 
-(defun openai-compatible--chat-function-calls (items)
-  "Translate consecutive Responses function-call ITEMS into one assistant message."
-  (json-object "role" "assistant" "content" nil "tool_calls"
-   (apply #'json-array (mapcar #'openai-compatible--chat-function-call-entry items))))
+(defun openai-compatible--chat-function-calls (items &key content)
+  "Translate consecutive function-call ITEMS into one assistant message with CONTENT."
+  (json-object "role" "assistant" "content" content "tool_calls"
+   (map 'vector #'openai-compatible--chat-function-call-entry items)))
 
 (defun openai-compatible--chat-tool-output (item)
   "Translate a Responses function-call output ITEM into a tool message."
@@ -182,36 +182,50 @@ of positive alternatives without mutating the host's validation schema."
      (t
       nil))))
 
-(defun openai-compatible--chat-input-messages (items)
-  "Translate portable Responses ITEMS into valid Chat Completions messages.
+(defun openai-compatible--chat-input-messages (items &key openrouter-p)
+  "Translate portable Responses ITEMS into Chat Completions messages.
 
-Captured thinking rides on the same round's tool-call assistant
-message, which thinking-mode providers require passed back."
-  (let ((messages nil) (function-calls nil) (pending-reasoning nil))
-    (labels ((flush-function-calls ()
-               "Append one assistant message for pending function calls."
-               (when function-calls
-                 (let ((message
-                        (openai-compatible--chat-function-calls
-                         (nreverse function-calls))))
+If OPENROUTER-P is true, put the reasoning details on the assistant message
+that contains the associated text and tool calls."
+  (let ((messages          nil)
+        (function-calls    nil)
+        (pending-reasoning nil)
+        (pending-details   nil)
+        (assistant         nil))
+    (labels ((flush-assistant ()
+               "Append the pending assistant message and clear the group."
+               (when (or assistant function-calls pending-details)
+                 (let ((message (if function-calls
+                                    (openai-compatible--chat-function-calls
+                                      (nreverse function-calls)
+                                      :content (and assistant (json-get assistant "content")))
+                                    (or assistant (json-object "role" "assistant" "content" "")))))
                    (when pending-reasoning
-                     (setf (gethash "reasoning_content" message) pending-reasoning
-                           pending-reasoning nil))
+                     (setf (gethash "reasoning_content" message) pending-reasoning))
+                   (when pending-details
+                     (setf (gethash "reasoning_details" message) pending-details))
                    (push message messages))
-                 (setf function-calls nil))))
+                 (setf assistant nil function-calls nil pending-reasoning nil pending-details nil))))
       (dolist (item items)
         (cond
          ((clinker-transcript:chat-reasoning-item-p item)
-          (setf pending-reasoning (json-get item "content")))
+          (when openrouter-p (flush-assistant))
+          (setf pending-reasoning (json-get item "content")
+                pending-details   (and openrouter-p (json-get item "reasoning_details"))))
          ((and (json-object-p item) (clinker-transcript:function-call-item-p item))
           (push item function-calls))
+         ((and openrouter-p (or pending-details pending-reasoning)
+               (not assistant) (not function-calls) (json-object-p item)
+               (json-string= (json-get item "type") "message")
+               (json-string= (json-get item "role") "assistant"))
+          (setf assistant (openai-compatible--chat-message item)))
          (t
-          (flush-function-calls)
+          (flush-assistant)
           (when (and (json-object-p item) (json-string= (json-get item "role") "user"))
             (setf pending-reasoning nil))
           (let ((message (openai-compatible--chat-input-item item)))
             (when message (push message messages))))))
-      (flush-function-calls)
+      (flush-assistant)
       (nreverse messages))))
 
 (defun openai-compatible--chat-system-message (texts)
@@ -365,6 +379,60 @@ the registry's unique-name dispatch."
             (setf (gethash "name" item) tool-name))))))
   item)
 
+(defparameter *openrouter-reasoning-detail-limit* 4096
+  "The most reasoning detail objects retained from one OpenRouter response.")
+
+(defparameter *openrouter-reasoning-detail-byte-limit* (* 1024 1024)
+  "The maximum UTF-8 size of the compact array, including brackets and commas.")
+
+(defun openrouter--reasoning-details-size-error (headers)
+  "Signal that the retained reasoning details exceed the encoded size limit."
+  (error 'response-stream-limit-error :message    "OpenRouter reasoning details exceed the size limit."
+                                      :request-id (provider--response-request-id headers)))
+
+(defun openrouter--reasoning-detail-budget (detail remaining headers)
+  "Subtract the encoded size of DETAIL from REMAINING or signal a provider failure."
+  (unless (json-object-p detail)
+    (provider--signal-stream-protocol-failure headers
+     "OpenRouter reasoning details must be JSON objects."))
+  (when (< remaining 2)
+    (openrouter--reasoning-details-size-error headers))
+  (handler-case
+      ;; The structural bounds apply before Argo encodes unknown fields.
+      ;; Use the ingress limits recommended by Argo for depth and number length.
+      (let* ((limits (argo:make-json-limits
+                      :maximum-characters                  remaining
+                      :maximum-depth                       64
+                      :maximum-nodes                       remaining
+                      :maximum-aggregate-string-characters remaining
+                      :maximum-array-elements              remaining
+                      :maximum-object-members              remaining
+                      :maximum-number-characters           256))
+             (bytes  (length (argo:json-encode-utf8 detail :limits limits :false-value *json-decoded-false*))))
+        (when (> bytes remaining)
+          (openrouter--reasoning-details-size-error headers))
+        (- remaining bytes))
+    (argo:json-limit-exceeded ()
+      (openrouter--reasoning-details-size-error headers))
+    (argo:json-error ()
+      (provider--signal-stream-protocol-failure headers "OpenRouter returned invalid reasoning details."))))
+
+(defun openrouter--append-reasoning-details (delta retained remaining &key headers)
+  "Append the reasoning details in DELTA to RETAINED and return the remaining byte budget."
+  (multiple-value-bind (details present-p) (json-get-present delta "reasoning_details")
+    (when present-p
+      (unless (and (vectorp details) (not (stringp details)))
+        (provider--signal-stream-protocol-failure headers
+         "OpenRouter reasoning_details must be a JSON array."))
+      (when (> (+ (length retained) (length details)) *openrouter-reasoning-detail-limit*)
+        (error 'response-stream-limit-error :message    "OpenRouter returned too many reasoning details."
+                                            :request-id (provider--response-request-id headers)))
+      (loop for detail across details
+            do (when (plusp (length retained)) (decf remaining))
+               (setf remaining (openrouter--reasoning-detail-budget detail remaining headers))
+               (vector-push-extend detail retained)))
+    remaining))
+
 (defmethod provider-consume-stream
            ((provider chat-completions-provider) stream event-callback &key headers)
   "Consume a Chat Completions SSE stream into a provider result."
@@ -374,6 +442,9 @@ the registry's unique-name dispatch."
         (finish-reason    nil)
         (text-stream      (make-string-output-stream))
         (reasoning-stream (make-string-output-stream))
+        (openrouter-p     (eq (provider-family provider) ':openrouter))
+        (details          (make-array 0 :adjustable t :fill-pointer 0))
+        (detail-budget    (- *openrouter-reasoning-detail-byte-limit* 2))
         (tool-states      (make-hash-table :test #'equal))
         (completed-p      nil))
     (loop until completed-p
@@ -436,6 +507,10 @@ the registry's unique-name dispatch."
                                                (make-instance 'reasoning-delta-event
                                                               :text reasoning)))
                                     (when (json-object-p delta)
+                                      (when openrouter-p
+                                        (setf detail-budget
+                                              (openrouter--append-reasoning-details
+                                               delta details detail-budget :headers headers)))
                                       (let ((tool-deltas
                                               (openai-compatible--choice-tool-deltas delta)))
                                         (dolist (tool-delta tool-deltas)
@@ -470,9 +545,13 @@ the registry's unique-name dispatch."
     (let ((output-items   nil)
           (reasoning-text (get-output-stream-string reasoning-stream))
           (assistant-text (get-output-stream-string text-stream)))
-      (when (plusp (length reasoning-text))
-        (push (json-object "type" "reasoning_content" "content" reasoning-text)
-              output-items))
+      (when (or (plusp (length details)) (plusp (length reasoning-text)))
+        (let ((item (json-object "type" "reasoning_content")))
+          (when (plusp (length reasoning-text))
+            (setf (gethash "content" item) reasoning-text))
+          (when (plusp (length details))
+            (setf (gethash "reasoning_details" item) (subseq details 0)))
+          (push item output-items)))
       (when (plusp (length assistant-text))
         (push
          (json-object "type" "message" "role" "assistant" "content"

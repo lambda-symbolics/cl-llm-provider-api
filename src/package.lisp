@@ -68,10 +68,17 @@
            #:provider-request-with-output-ceiling
            #:provider-request-context-body
            #:provider-request-cache-breakpoints
+           #:provider-request-fingerprint
+           #:provider-cache-wire-plan
+           #:provider-cache-wire-change
+           #:context-inserted-utf8-bytes
            #:provider-request-image-p
            #:provider-request-characters
            #:gemini-generate-content-provider
            #:provider-gemini-stream-response
+           #:gemini-code-assist-run-setup
+           #:gemini-code-assist-setup-error
+           #:gemini-code-assist-setup-error-stage
            #:*provider-tool-search-default-limit*
            #:*provider-tool-search-description*
            #:provider-deferred-namespace

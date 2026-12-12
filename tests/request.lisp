@@ -218,7 +218,7 @@
                                         class))))))))
 
 (defun test-request-deferred-tools ()
-  "Test that Responses declarations and replay agree on eager namespaces."
+  "Apply forced choice to declarations without rewriting historical calls or search output."
   (let* ((provider  (make-instance 'responses-api-provider))
          (names     '("review" "checkpoint" "lookup"))
          (tools     (map 'vector
@@ -233,7 +233,9 @@
                                            "namespace" name "name" "run" "arguments" "{}"))
                             names))
          (expansion (json-object "type" "tool_search_output" "call_id" "search"
-                                 "status" "completed" "execution" "client" "tools" tools)))
+                                  "status" "completed" "execution" "client"
+                                  "tools" (remove "checkpoint" tools :test #'equal
+                                                  :key                     (lambda (entry) (json-get entry "name"))))))
     (dolist (forced-p '(nil t))
       (let* ((projection (make-instance 'wire-request :model "m"
                                         :items               (append calls (list expansion))
@@ -254,20 +256,23 @@
                                       :key (lambda (tool) (json-get tool "name")) :test #'equal)
               do (test-assert
                   (if eager-p
-                      (and (equal (json-get declaration "type") "function")
-                           (equal (json-get item "name") flat-name)
-                           (not (nth-value 1 (json-get-present item "namespace"))))
+                      (equal (json-get declaration "type") "function")
                       (and (equal (json-get declaration "type") "namespace")
                            (eq (json-get (aref (json-get declaration "tools") 0)
-                                         "defer_loading") t)
-                           (equal (json-get item "namespace") name)
+                                         "defer_loading") t)))
+                  "Current eager and deferred declarations follow the forced choice.")
+                 (test-assert
+                  (if (string= name "checkpoint")
+                      (and (equal (json-get item "name") flat-name)
+                           (not (nth-value 1 (json-get-present item "namespace"))))
+                      (and (equal (json-get item "namespace") name)
                            (equal (json-get item "name") "run")))
-                  "Eager functions replay by wire name and deferred functions by namespace."))
+                  "Only the always-eager legacy call replays under a flat name."))
         (test-assert
          (equal (map 'list (lambda (entry) (json-get entry "name"))
                      (json-get (aref wire-input (length calls)) "tools"))
-                (if forced-p '("lookup") '("review" "lookup")))
-         "Tool search replay only expands deferred namespaces.")
+                '("review" "lookup"))
+         "Tool search replay preserves the stored private namespaces.")
         (when forced-p
           (test-assert (equal (json-get (json-get request "tool_choice") "name")
                               (provider-wire-tool-name provider "review" "run"))
@@ -314,15 +319,17 @@
   ':top-level)
 
 (defun test-request-suffix-follows-history ()
-  "Keep the instructions field free of suffix texts, whatever the request is for."
+  "Test that Responses places suffix texts according to the request layout."
   (let ((provider (make-instance 'test-top-level-instructions-provider))
         (items    (list (json-object "type" "message" "role" "user" "content" "go"))))
-    (flet ((encode (suffix compaction-p)
+    (flet ((encode (suffix compaction-p &optional placement)
              "Encode ITEMS with SUFFIX as an ordinary or a compaction request."
              (provider-request-object
               provider
               (make-instance 'wire-request :model "m" :items items
-                                           :prefix (list "stable") :suffix suffix)
+                                           :prefix (list "stable") :suffix suffix
+                                           :options (when placement
+                                                      (list :responses-instructions-placement placement)))
               #() :compaction-p compaction-p)))
       (let ((plain    (encode nil nil))
             (ordinary (encode (list "goal") nil))
@@ -335,7 +342,22 @@
         (test-assert (every (lambda (request)
                               (= 2 (length (json-get request "input"))))
                             (list ordinary compact))
-                     "each suffix text follows the history as one developer message")))))
+                     "each suffix text follows the history as one developer message"))
+      (let ((placement ':input-prefix-and-top-level-suffix)
+            (input     (coerce (cons (responses-developer-message "stable") items) 'vector)))
+        (dolist (case (list (list nil nil nil)
+                            (list '("goal" "turn" "request") nil (format nil "goal~2%turn~2%request"))
+                            (list '("compact now") t "compact now")))
+          (destructuring-bind (suffix compaction-p instructions) case
+            (multiple-value-bind (request volatile) (encode suffix compaction-p placement)
+              (test-assert (string= (json-encode input) (json-encode (json-get request "input")))
+                           "the opted-in layout prepends the base and preserves the history")
+              (test-assert (if instructions
+                               (equal instructions (json-get request "instructions"))
+                               (not (nth-value 1 (gethash "instructions" request))))
+                           "the opted-in layout puts only the joined suffix in instructions")
+              (test-assert (zerop volatile)
+                           "top-level instructions do not count as volatile input items"))))))))
 
 (defun test-request-volatile-tail ()
   "Count the trailing sequence items that change per request, on every wire format."
@@ -368,6 +390,58 @@
                               (format nil "~(~A~) counts its suffix and exchange items"
                                       class)))))))
 
+(defun test-chat-projected-cache-prefix ()
+  "Keep complete assistant groups and cache only a byte-identical projected prefix."
+  (let* ((provider (make-instance 'chat-completions-provider))
+         (a        (json-object "type" "message" "role" "user" "content" "a"))
+         (b        (json-object "type" "message" "role" "user" "content" "b"))
+         (changed  (json-object "type" "message" "role" "user" "content" "changed"))
+         (fields   (list "cache_control" (json-object "type" "ephemeral" "ttl" "1h"))))
+    (dolist (case (list (list (list a b) (list a changed) nil '(0 1) 1)
+                       (list (list a) (list a b) nil '(0 1) 0)
+                       (list nil nil nil '(0) 0)
+                       (list (list a b) nil nil '(0) 2)
+                       (list (list b) (list a b) (list a) '(0 1 2) 0)))
+      (destructuring-bind (items durable shared markers volatile) case
+        (multiple-value-bind (request count)
+            (provider-request-object
+             provider (make-instance 'wire-request :model "m" :items items :prefix '("system")
+                                     :options (list :shared-items shared :durable-items durable
+                                                    :cache-breakpoint-fields fields)) #())
+          (test-assert (= volatile count) "volatile count starts at the first changed wire message")
+          (test-assert
+           (equal markers (mapcar (lambda (marker) (second (first marker)))
+                                  (provider-request-cache-breakpoints provider request)))
+           "cache markers end only complete unchanged shared and durable prefixes"))))
+    (let* ((reasoning (json-object "type" "reasoning_content" "content" "thinking"))
+           (call-a    (json-object "type" "function_call" "call_id" "a" "name" "first" "arguments" "{}"))
+           (call-b    (json-object "type" "function_call" "call_id" "b" "name" "second" "arguments" "{}"))
+           (out-a     (json-object "type" "function_call_output" "call_id" "a" "output" "one"))
+           (out-b     (json-object "type" "function_call_output" "call_id" "b" "output" "two"))
+           (all       (list a reasoning call-a call-b out-a out-b))
+           (durable   (list a reasoning call-a out-a))
+           (request   (provider-request-object
+                       provider (make-instance 'wire-request :model "m" :items (rest all) :prefix '("system")
+                                               :options (list :shared-items            (list a)
+                                                              :durable-items           durable
+                                                              :cache-breakpoint-fields fields)) #()))
+           (messages  (json-get request "messages"))
+           (assistant (aref messages 2)))
+      (test-assert (= 5 (length messages)) "a parallel exchange keeps one assistant and both tool outputs")
+      (test-assert (= 2 (length (json-get assistant "tool_calls"))) "parallel calls are not split at cache boundaries")
+      (test-assert (equal "thinking" (json-get assistant "reasoning_content")) "reasoning accompanies the complete assistant group")
+      (test-assert (equal '("a" "b") (loop for index from 3 below (length messages)
+                                             collect (json-get (aref messages index) "tool_call_id")))
+                   "each tool output matches its assistant call")
+      (test-assert (equal '(0 1) (mapcar (lambda (marker) (second (first marker)))
+                                        (provider-request-cache-breakpoints provider request)))
+                   "a changed merged assistant group has no cache marker")
+      (test-assert (equal '("one" "two")
+                          (loop for index from 3 below (length messages)
+                                collect (json-get (aref messages index) "content")))
+                   "cache placement preserves both tool output bodies")))
+  nil)
+
 (defun run-request-tests ()
   "Exercise transport injection, cleanup, deadline, and redaction boundaries."
   (test-request-callback-condition-identity)
@@ -378,6 +452,7 @@
   (test-request-strict-tools)
   (test-request-suffix-follows-history)
   (test-request-volatile-tail)
+  (test-chat-projected-cache-prefix)
   (dolist (case '((200 :complete) (200 :interrupted) (429 :failure)))
     (destructuring-bind (status terminal) case
       (let* ((secret      (make-string 19 :initial-element #\k))

@@ -173,6 +173,23 @@
          collect entry)
    'vector))
 
+(defun responses--historical-wire-name (provider item)
+  "Return the recorded flat name of ITEM if it belongs to the family of PROVIDER."
+  (let ((wire   (json-get item "responses_wire_name"))
+        (family (provider-family provider)))
+    (when (and (json-object-p wire) (typep family 'keyword)
+               (equal (json-get wire "family") (symbol-name family))
+               (non-empty-string-p (json-get wire "name")))
+      (json-get wire "name"))))
+
+(defun responses--without-wire-name (item)
+  "Remove the local wire name metadata from ITEM without modifying ITEM."
+  (if (and (json-object-p item) (nth-value 1 (gethash "responses_wire_name" item)))
+      (let ((copy (json-object-copy item)))
+        (remhash "responses_wire_name" copy)
+        copy)
+      item))
+
 (defmethod provider-wire-input-item ((provider responses-api-provider) item)
   "Encode ITEM for a standard Responses request."
   (cond
@@ -183,18 +200,35 @@
           (non-empty-string-p (json-get item "name")))
      (let ((copy (json-object-copy item)))
        (setf (gethash "name" copy)
-             (provider-wire-tool-name provider (json-get item "namespace")
-                                      (json-get item "name")))
+             (or (responses--historical-wire-name provider item)
+                 (provider-wire-tool-name provider (json-get item "namespace")
+                                          (json-get item "name"))))
        (remhash "namespace" copy)
+       (remhash "responses_wire_name" copy)
        copy))
     (t
-     item)))
+     (responses--without-wire-name item))))
+
+(defmethod provider-normalize-output-item :around
+    ((provider responses-api-provider) (item hash-table))
+  "Record the original flat Responses name if normalization restores a namespace."
+  (let* ((wire-name  (and (clinker-transcript:function-call-item-p item)
+                          (not (non-empty-string-p (json-get item "namespace")))
+                          (json-get item "name")))
+         (normalized (call-next-method))
+         (family     (provider-family provider)))
+    (when (and (typep family 'keyword) (non-empty-string-p wire-name)
+               (non-empty-string-p (json-get normalized "namespace")))
+      (setf (gethash "responses_wire_name" normalized)
+            (json-object "family" (symbol-name family) "name" wire-name)))
+    normalized))
 
 (defmethod provider-normalize-output-item
            ((provider responses-api-provider) (item hash-table))
   "Strip server identifiers and restore flat wire calls to namespaced calls."
   (call-next-method)
-  (when (clinker-transcript:function-call-item-p item)
+  (when (and (clinker-transcript:function-call-item-p item)
+             (not (non-empty-string-p (json-get item "namespace"))))
     (let* ((name (json-get item "name"))
            (dot  (and (stringp name) (position #\FULL_STOP name))))
       (when (and dot (plusp dot) (< (1+ dot) (length name)))
