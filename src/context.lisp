@@ -156,18 +156,24 @@
         (> (context-contribution-priority left)
            (context-contribution-priority right)))))
 
+(defun context--strongest-by-key (contributions key-function)
+  "Keep the strongest value at each key's first position and all unkeyed values."
+  (let ((cells    (make-hash-table :test #'equal))
+        (selected nil))
+    (dolist (contribution contributions (nreverse selected))
+      (let* ((key  (funcall key-function contribution))
+             (cell (and key (gethash key cells))))
+        (cond
+          ((null cell)
+           (push contribution selected)
+           (when key
+             (setf (gethash key cells) selected)))
+          ((context--importance-greater-p contribution (first cell))
+           (setf (first cell) contribution)))))))
+
 (defun context--deduplicate (contributions)
   "Return CONTRIBUTIONS with the strongest value retained for each semantic key."
-  (let ((selected nil))
-    (dolist (contribution contributions)
-      (let* ((key (context--contribution-key contribution))
-             (existing
-              (find key selected :test #'string= :key #'context--contribution-key)))
-        (cond ((null existing)
-               (setf selected (append selected (list contribution))))
-              ((context--importance-greater-p contribution existing)
-               (setf selected (substitute contribution existing selected))))))
-    selected))
+  (context--strongest-by-key contributions #'context--contribution-key))
 
 (defun context--apply-supersession (contributions)
   "Remove advisory contributions explicitly superseded by another contribution."
@@ -190,22 +196,7 @@
 
 (defun context--resolve-conflicts (contributions)
   "Keep the strongest contribution only within explicit conflict groups."
-  (let ((selected nil))
-    (dolist (contribution contributions)
-      (let* ((group (context-contribution-conflict-group contribution))
-             (existing
-              (and group
-                   (find-if
-                    (lambda (candidate)
-                      (let ((candidate-group
-                             (context-contribution-conflict-group candidate)))
-                        (and candidate-group (string= group candidate-group))))
-                    selected))))
-        (cond ((null existing)
-               (setf selected (append selected (list contribution))))
-              ((context--importance-greater-p contribution existing)
-               (setf selected (substitute contribution existing selected))))))
-    selected))
+  (context--strongest-by-key contributions #'context-contribution-conflict-group))
 
 (defun context-contribution-token-estimate (contribution)
   "Return a conservative character-based token estimate for CONTRIBUTION."
