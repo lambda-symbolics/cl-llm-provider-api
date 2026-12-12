@@ -32,13 +32,17 @@
   :version "ql-2026-01-01"))
 ("argo" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/argo.git" :ref "ff1d0643973278e3b282825fbdc604c1256070a2")
-  :version "git-ff1d0643973278e3b282825fbdc604c1256070a2"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/argo.git" :ref "164e2de50deb18725e1e0c1b51447b8c43cd45f0")
+  :version "git-164e2de50deb18725e1e0c1b51447b8c43cd45f0"))
 ("clinker-transcript" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/clinker-transcript.git" :ref "73aebf6c498bc6c9b42d2a5fdbe961163feaa933")
-  :version "git-73aebf6c498bc6c9b42d2a5fdbe961163feaa933"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/clinker-transcript.git" :ref "ac7aa1a4760f9bb58b9070c56d107f9439848f96")
+  :version "git-ac7aa1a4760f9bb58b9070c56d107f9439848f96"))
+("structlisp" .
+ (:class qlot/source/git:source-git
+  :initargs (:remote-url "https://github.com/lambda-symbolics/structlisp.git" :ref "ec25eaeef981c72279fe0352abe1de0e71a0248a")
+  :version "git-ec25eaeef981c72279fe0352abe1de0e71a0248a"))
 ("cl-rfc8628" .
  (:class qlot/source/git:source-git
-  :initargs (:remote-url "https://github.com/lambda-symbolics/cl-rfc8628.git" :ref "37aaeef092c1212d0886bdd68af6eebecd77a98f")
-  :version "git-37aaeef092c1212d0886bdd68af6eebecd77a98f"))
+  :initargs (:remote-url "https://github.com/lambda-symbolics/cl-rfc8628.git" :ref "bb1b9669b1b12dc16a373fca88550120d07ce66c")
+  :version "git-bb1b9669b1b12dc16a373fca88550120d07ce66c"))

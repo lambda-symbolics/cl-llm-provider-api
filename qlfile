@@ -5,6 +5,7 @@ ql yason 2026-01-01
 ql dexador 2026-01-01
 ql cl+ssl 2026-01-01
 ql usocket 2026-01-01
-git argo https://github.com/lambda-symbolics/argo.git :ref ff1d0643973278e3b282825fbdc604c1256070a2
-git clinker-transcript https://github.com/lambda-symbolics/clinker-transcript.git :ref 73aebf6c498bc6c9b42d2a5fdbe961163feaa933
-git cl-rfc8628 https://github.com/lambda-symbolics/cl-rfc8628.git :ref 37aaeef092c1212d0886bdd68af6eebecd77a98f
+git argo https://github.com/lambda-symbolics/argo.git :ref 164e2de50deb18725e1e0c1b51447b8c43cd45f0
+git clinker-transcript https://github.com/lambda-symbolics/clinker-transcript.git :ref ac7aa1a4760f9bb58b9070c56d107f9439848f96
+git structlisp https://github.com/lambda-symbolics/structlisp.git :ref ec25eaeef981c72279fe0352abe1de0e71a0248a
+git cl-rfc8628 https://github.com/lambda-symbolics/cl-rfc8628.git :ref bb1b9669b1b12dc16a373fca88550120d07ce66c
