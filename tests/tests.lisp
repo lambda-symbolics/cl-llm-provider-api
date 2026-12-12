@@ -306,6 +306,13 @@
          "a non-data field line was not ignored")
   (check (string= (sse-data-line "data:") "")
          "an empty data line did not yield an empty payload")
+  (with-input-from-string (stream (format nil "data:a~%data~%data:b~%~%data~%~%"))
+    (check (string= (read-sse-data stream) (format nil "a~%~%b"))
+           "a bare data field must contribute an empty line")
+    (check (equal (read-sse-data stream) "")
+           "a bare data field must dispatch an empty event")
+    (check (eq (read-sse-data stream) *sse-end-of-stream*)
+           "the end marker must follow the empty event"))
   (with-input-from-string (stream
                            (format nil "event: delta~%data: one~%data: two~%~%data: rest~%~%"))
     (check (string= (read-sse-data stream)

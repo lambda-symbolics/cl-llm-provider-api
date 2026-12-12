@@ -123,6 +123,8 @@ supported runtime.")
 
 (defun sse-data-line (line)
   "Return the payload of an SSE data LINE, or NIL for another field."
+  (when (string= line "data")
+    (return-from sse-data-line ""))
   (when (and (>= (length line) 5)
              (string= line "data:" :end1 5 :end2 5))
     (let ((start (if (and (> (length line) 5)
