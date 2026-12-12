@@ -410,6 +410,9 @@ HEADERS supply the request identifier."
           for value = (json-get metadata wire-name)
           when (typep value '(integer 0))
             do (setf (gethash name usage) value))
+    ;; Gemini reports thoughts separately from candidates. Portable output includes both.
+    (when (gethash "output_tokens" usage)
+      (incf (gethash "output_tokens" usage) (gethash "reasoning_tokens" usage 0)))
     usage))
 
 (defun gemini--finish-result (&key response-id usage metadata reasoning text calls event-callback)

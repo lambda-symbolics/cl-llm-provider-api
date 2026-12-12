@@ -154,6 +154,12 @@
 
 (defun gemini-test--stream-decoding ()
   "Test streamed text, thinking, calls, usage, and completion."
+  (test-assert (= (json-get (gemini--usage (json-object "candidatesTokenCount" 4))
+                            "output_tokens") 4)
+               "candidate counts alone give output usage when thoughts are absent")
+  (test-assert (null (json-get (gemini--usage (json-object "thoughtsTokenCount" 2))
+                               "output_tokens"))
+               "thought counts alone cannot determine total output usage")
   (multiple-value-bind (result events)
       (gemini-test--consume
        (list (json-object
@@ -179,6 +185,10 @@
                         (= (json-get (provider-result-usage result) "input_tokens") 10)
                         (= (json-get (provider-result-usage result) "reasoning_tokens") 2))
                    "the response identifier and portable usage are kept")
+      (test-assert (= (usage-price-amount (provider-result-usage result)
+                                          (make-model-price :input 0 :output 1))
+                      6/1000000)
+                   "Gemini output pricing includes both candidates and thoughts")
       (test-assert (and (= (length (provider-result-tool-calls result)) 1)
                         (string= (json-get call "namespace") "fs")
                         (string= (json-get call "name") "read")
