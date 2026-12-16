@@ -120,8 +120,7 @@ Return its captured values or condition plus requested sleeps."
       (multiple-value-bind (failure sleeps)
           (gemini-code-assist-test--script (list (list :post "loadCodeAssist" 200 body)))
         (assert (eq (gemini-code-assist-setup-error-stage failure) :load))
-        (assert (not (search "fixture-secret" (provider-error-response failure))))
-        (assert (<= (length (provider-error-response failure)) 2000))
+        (assert (null (provider-error-response failure)))
         (assert (null sleeps))))
     (let ((failure (gemini-code-assist-test--script
                     '((:post "loadCodeAssist" 200 "{}")

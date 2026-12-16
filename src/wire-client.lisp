@@ -102,8 +102,15 @@ credential are shared unmodified with VALUE."
                    (let ((detail (json-get decoded "detail")))
                      (and (non-empty-string-p detail) detail))))))
             (error nil nil))))
-      (bounded-string (provider--sanitize-wire-string (or message body))
-                      :limit *provider-error-detail-limit*))))
+      (let ((detail (or message (unless *provider-active-credential-values* body))))
+        (when detail
+          (bounded-string (provider--sanitize-wire-string detail)
+                          :limit *provider-error-detail-limit*))))))
+
+(defun provider--error-body-snapshot (body)
+  "Return a bounded BODY snapshot only outside credential scope."
+  (when (and body (not *provider-active-credential-values*))
+    (bounded-string body :limit 2000)))
 
 (defun provider--http-error-message (status body)
   "Return a display message for HTTP STATUS including BODY's explanation."
@@ -137,8 +144,7 @@ credential are shared unmodified with VALUE."
 
 (defun provider--signal-http-status-failure (provider status &key headers raw-body)
   "Signal the typed failure represented by HTTP STATUS, HEADERS, and RAW-BODY."
-  (let* ((raw-text (provider--error-body-text raw-body))
-         (body     (and raw-text (provider--sanitize-wire-string raw-text))))
+  (let ((body (provider--error-body-text raw-body)))
     (if (= status 401)
         (error 'provider-unauthorized :message
                (format nil "The provider rejected the current ~A credentials."
@@ -151,7 +157,7 @@ credential are shared unmodified with VALUE."
              'provider-error)
          :message (provider--http-error-message status body) :status status :request-id
          (provider--response-request-id headers) :response
-         (and body (bounded-string body :limit 2000)))))
+         (provider--error-body-snapshot body))))
   nil)
 
 (defun normalize-response-item (item)

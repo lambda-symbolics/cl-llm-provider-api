@@ -10,8 +10,7 @@
   "Decode a setup response object, reporting only bounded, redacted diagnostics."
   (flet ((invalid (message)
            (error 'gemini-code-assist-setup-error :stage stage :message message
-                  :response (bounded-string (provider--sanitize-wire-string body)
-                                            :limit 2000))))
+                  :response (provider--error-body-snapshot body))))
     (let ((response (handler-case (json-decode body)
                       (provider-api-error ()
                         (invalid "Gemini Code Assist returned invalid JSON.")))))

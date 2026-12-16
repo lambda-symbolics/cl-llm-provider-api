@@ -75,7 +75,36 @@
                     (eq (provider-attempt-failed-event-output-received-p (first failures)) output-p))
                "the TLS EOF is recorded as one retryable failed attempt")))))
 
+(defun test-dexador-http-failure-credential ()
+  "Skip encoded HTTP error bodies while retaining safe Dexador diagnostics."
+  (let* ((secret                                                   (format nil "test~Ctoken" #\"))
+         (detail                                                   (format nil "Rejected: ~A" secret))
+         (json                                                     (cl-llm-provider-api::json-encode
+                                                                    (cl-llm-provider-api::json-object "detail" detail)))
+         (cl-llm-provider-api::*provider-active-credential-values* (list secret)))
+    (dolist (body (list json (subseq json 0 (1- (length json)))))
+      (let* ((raw (make-condition 'dexador.error:http-request-too-many-requests
+                                  :status 429 :headers '(("x-request-id" . "fixture-id"))
+                                  :body body))
+             (failure
+               (handler-case
+                   (cl-llm-provider-api:provider-signal-http-failure
+                    (make-instance 'responses-api-provider) raw)
+                 (provider-error (condition) condition))))
+        (check (and (typep failure 'provider-retryable-error)
+                    (= (cl-llm-provider-api:provider-error-status failure) 429)
+                    (string= (cl-llm-provider-api:provider-error-request-id failure) "fixture-id"))
+               "Dexador failures retain classification, status, and request identifier")
+        (check (null (cl-llm-provider-api:provider-error-response failure))
+               "Dexador must not attach an encoded snapshot in credential scope")
+        (let ((message (cl-llm-provider-api:provider-api-error-message failure)))
+          (check (and (not (search secret message))
+                      (not (search body message))
+                      (eq (not (null (search "Rejected:" message))) (eq body json)))
+                 "Dexador retains only recognized, decoded, redacted error detail"))))))
+
 (defun run-dexador-tests ()
-  "Run the TLS transport classification and reconnect checks."
+  "Run Dexador HTTP error and TLS transport checks."
   (test-tls-transport-classification)
+  (test-dexador-http-failure-credential)
   (test-tls-eof-reconnect))

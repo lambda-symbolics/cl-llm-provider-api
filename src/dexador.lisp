@@ -6,25 +6,11 @@
         (headers
          (provider--sanitize-wire-value (dexador.error:response-headers condition)))
         (body
-         (let ((text
-                (provider--error-body-text
-                 (handler-case (dexador.error:response-body condition)
-                               (error nil nil)))))
-           (and text (provider--sanitize-wire-string text)))))
+          (provider--error-body-text
+           (handler-case (dexador.error:response-body condition)
+             (error nil nil)))))
     (provider-note-response-headers provider headers)
-    (if (= status 401)
-        (error 'provider-unauthorized :message
-               (format nil "The provider rejected the current ~A credentials."
-                       (provider-account-label provider))
-               :status status :request-id (provider--response-request-id headers)
-               :response nil)
-        (error
-         (if (provider-retryable-status-p provider status headers)
-             'provider-retryable-error
-             'provider-error)
-         :message (provider--http-error-message status body) :status status :request-id
-         (provider--response-request-id headers) :response
-         (and body (bounded-string body :limit 2000))))))
+    (provider--signal-http-status-failure provider status :headers headers :raw-body body)))
 
 (defun provider-post-event-stream
     (url body &key headers keep-alive-p (deadline-seconds 300)

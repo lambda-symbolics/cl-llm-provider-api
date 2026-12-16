@@ -443,24 +443,32 @@
   nil)
 
 (defun test-request-escaped-error-credential ()
-  "Test that a JSON-escaped credential is redacted in the HTTP error message."
+  "Redact decoded detail and omit the response snapshot within credential scope."
   (let* ((secret (format nil "test~Ctoken" #\"))
-         (body   (json-encode (json-object "error" (json-object "message" (format nil "Rejected: ~A" secret)))))
-         (result (handler-case
-                     (provider-execute-request
-                      (make-instance 'responses-api-provider) (json-object "model" "test")
-                      :secrets        (list secret)
-                      :transport      (lambda (request)
-                                        (declare (ignore request))
-                                        (values (make-string-input-stream body) 400 nil))
-                      :event-callback #'identity)
-                   (provider-error (condition)
-                     condition))))
-    (test-assert (and (typep result 'provider-error)
-                      (= (provider-error-status result) 400)
-                      (search "Rejected:" (provider-api-error-message result))
-                      (not (search secret (provider-api-error-message result))))
-                 "The HTTP error message must preserve the detail and redact the decoded credential.")))
+         (detail (format nil "Rejected: ~A" secret))
+         (body   (json-encode (json-object "error" (json-object "message" detail)))))
+    (dolist (secrets (list nil (list secret)))
+      (let ((result (handler-case
+                        (provider-execute-request
+                         (make-instance 'responses-api-provider) (json-object "model" "test")
+                         :secrets        secrets
+                         :transport      (lambda (request)
+                                           (declare (ignore request))
+                                           (values (make-string-input-stream body) 400 nil))
+                         :event-callback #'identity)
+                      (provider-error (condition)
+                        condition))))
+        (test-assert (and (typep result 'provider-error) (= (provider-error-status result) 400))
+                     "Returned HTTP failure carries the status.")
+        (let ((message  (provider-api-error-message result))
+              (snapshot (provider-error-response result)))
+          (if secrets
+              (progn
+                (test-assert (and (search "Rejected:" message) (not (search secret message)))
+                             "HTTP error detail redacts the decoded credential.")
+                (test-assert (null snapshot) "No HTTP error body survives in credential scope."))
+              (test-assert (string= detail (json-get (json-get (json-decode snapshot) "error") "message"))
+                           "Outside credential scope the snapshot preserves the JSON body.")))))))
 
 (defun run-request-tests ()
   "Exercise transport injection, cleanup, deadline, and redaction boundaries."
