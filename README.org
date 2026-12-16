@@ -134,6 +134,11 @@ Call =PROVIDER-REQUEST-OBJECT= with a provider, the projection, and tool vector.
 Responses accepts namespace declarations; Chat Completions and Messages accept
 encoded tools. Use =PROVIDER-WIRE-TOOLS= for protocol-specific tool projection.
 
+When history contains Messages content, =thinking= and =redacted_thinking=
+blocks are omitted from Responses requests. Messages emptied by this removal
+are also omitted. The source projection is not modified. Signed thinking and
+redacted thinking are retained in Messages requests.
+
 Shared options include =:maximum-output-tokens= and =:tool-choice=. A
 =:tool-choice= of =:none= keeps the tool definitions, and so the cached prefix
 they start, but asks the model to answer without calling one; the default is
