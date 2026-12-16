@@ -65,6 +65,32 @@ A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
       (responses--without-wire-name item)
       (provider-wire-input-item provider item)))
 
+(defun responses--portable-input (items)
+  "Return ITEMS without Messages thinking blocks embedded in message content.
+
+Copy changed messages and omit only messages emptied by removal. Preserve other
+items and content blocks without changing the source history."
+  (labels ((messages-thinking-p (block)
+             (and (json-object-p block)
+                  (json-string-member-p (json-get block "type")
+                                        '("thinking" "redacted_thinking")))))
+    (loop for item in items
+          for content = (and (json-object-p item) (json-get item "content"))
+          if (and (json-object-p item)
+                  (or (json-string= (json-get item "type") "message")
+                      (and (null (json-get item "type"))
+                           (non-empty-string-p (json-get item "role"))))
+                  (typep content '(or list vector))
+                  (not (stringp content))
+                  (some #'messages-thinking-p content))
+            append (let ((portable (remove-if #'messages-thinking-p content)))
+                     (unless (zerop (length portable))
+                       (let ((copy (json-object-copy item)))
+                         (setf (gethash "content" copy) portable)
+                         (list copy))))
+          else
+            collect item)))
+
 (defmethod provider-request-object
     ((provider responses-api-provider) (projection wire-request) (tools vector)
      &key goal-context compaction-p)
@@ -91,17 +117,18 @@ number of trailing input messages added for the suffix."
          (volatile         (unless suffix-field-p
                              (mapcar #'responses-developer-message
                                      (remove-if-not #'non-empty-string-p suffix))))
-         (input            (append
-                            (when (or suffix-field-p (eq placement ':input))
-                              (mapcar #'responses-developer-message
-                                      (remove-if-not #'non-empty-string-p prefix)))
-                            (mapcar (lambda (item)
-                                      (responses--project-wire-input-item
-                                        provider item :deferred-p deferred-p
-                                        :always-eager-namespaces
-                                        (getf options :always-eager-namespaces)))
-                                    (wire-request-items projection))
-                            volatile))
+         (input            (responses--portable-input
+                            (append
+                             (when (or suffix-field-p (eq placement ':input))
+                               (mapcar #'responses-developer-message
+                                       (remove-if-not #'non-empty-string-p prefix)))
+                             (mapcar (lambda (item)
+                                       (responses--project-wire-input-item
+                                         provider item :deferred-p deferred-p
+                                         :always-eager-namespaces
+                                         (getf options :always-eager-namespaces)))
+                                     (wire-request-items projection))
+                             volatile)))
          (request          (json-object "model" (wire-request-model projection)
                                         "input" (coerce input 'vector)
                                         "tools" wire-tools
