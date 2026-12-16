@@ -102,7 +102,8 @@ credential are shared unmodified with VALUE."
                    (let ((detail (json-get decoded "detail")))
                      (and (non-empty-string-p detail) detail))))))
             (error nil nil))))
-      (bounded-string (or message body) :limit *provider-error-detail-limit*))))
+      (bounded-string (provider--sanitize-wire-string (or message body))
+                      :limit *provider-error-detail-limit*))))
 
 (defun provider--http-error-message (status body)
   "Return a display message for HTTP STATUS including BODY's explanation."
