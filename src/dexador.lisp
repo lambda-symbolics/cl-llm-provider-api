@@ -28,27 +28,27 @@
 
 (defun provider-post-event-stream
     (url body &key headers keep-alive-p (deadline-seconds 300)
-                   (connect-timeout 30) (read-timeout 300))
-  "POST the encoded request BODY to URL and return Dexador's streaming response values.
+                   (connect-timeout 30) (read-timeout 300) (max-redirects 5))
+  "POST the encoded BODY to URL and return the response values from DEXADOR:REQUEST.
 
-BODY is the request already encoded, as a string or octet vector, so the host
-keeps its own JSON encoder. The body stream, status, and headers come back as
-DEXADOR:POST returns them, for PROVIDER-OPEN-RESPONSE-STREAM methods. The
-response must begin within DEADLINE-SECONDS. KEEP-ALIVE-P keeps the connection
-in Dexador's pool, so the requests of one conversation reach the same backend;
-it is off by default."
+Supply BODY as a string or octet vector. The response must begin within
+DEADLINE-SECONDS. Close the response stream after use. Set MAX-REDIRECTS to
+zero to return the first redirect response without following it. Set
+KEEP-ALIVE-P to reuse the connection through the Dexador pool."
   (provider-call-with-response-deadline
    deadline-seconds
    (lambda ()
-     (dexador:post url
-                   :headers             headers
-                   :content             body
-                   :want-stream         t
-                   :force-string        t
-                   :keep-alive          keep-alive-p
-                   :use-connection-pool keep-alive-p
-                   :connect-timeout     connect-timeout
-                   :read-timeout        read-timeout))))
+     (dexador:request url
+                      :method              ':post
+                      :headers             headers
+                      :content             body
+                      :want-stream         t
+                      :force-string        t
+                      :keep-alive          keep-alive-p
+                      :use-connection-pool keep-alive-p
+                      :connect-timeout     connect-timeout
+                      :read-timeout        read-timeout
+                      :max-redirects       max-redirects))))
 
 (defun provider--call-with-transport-normalization
     (attempt-function &key terminal-errors-p)

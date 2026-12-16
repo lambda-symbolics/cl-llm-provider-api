@@ -306,8 +306,8 @@
       (dolist (socket sockets)
         (ignore-errors (sb-bsd-sockets:socket-close socket))))))
 
-(defun test-event-stream-post ()
-  "Exercise posting an encoded body and receiving the event stream unbuffered."
+(defun test-event-stream-post (&key redirect-p)
+  "Test that a POST returns the event stream or the first redirect response."
   (let ((listener (make-instance 'sb-bsd-sockets:inet-socket :type :stream :protocol :tcp))
         (received nil))
     (setf (sb-bsd-sockets:sockopt-reuse-address listener) t)
@@ -331,25 +331,33 @@
                          (let ((body (make-string length)))
                            (read-sequence body stream)
                            (push body received))
-                         (format stream "HTTP/1.1 200 OK~C~CContent-Type: text/event-stream~C~CConnection: close~C~C~C~Cdata: hello~%~%"
-                                 #\Return #\Newline #\Return #\Newline #\Return #\Newline
-                                 #\Return #\Newline)
+                         (dolist (line (append (if redirect-p
+                                                   '("HTTP/1.1 302 Found" "Location: /unfollowed")
+                                                   '("HTTP/1.1 200 OK"))
+                                               '("Content-Type: text/event-stream" "Connection: close" "")))
+                           (format stream "~A~C~%" line #\Return))
+                         (format stream "data: hello~%~%")
                          (finish-output stream))
                     (ignore-errors (close stream))
                     (ignore-errors (sb-bsd-sockets:socket-close socket)))))
               :name "event stream test server")))
       (unwind-protect
-           (multiple-value-bind (body status)
-               (provider-post-event-stream (format nil "http://127.0.0.1:~D/stream" port)
-                                           "{\"stream\":true}"
-                                           :headers          '(("Accept" . "text/event-stream"))
-                                           :deadline-seconds 10)
+           (multiple-value-bind (body status headers)
+               (apply #'provider-post-event-stream (format nil "http://127.0.0.1:~D/stream" port)
+                      "{\"stream\":true}"
+                      :headers          '(("Accept" . "text/event-stream"))
+                      :deadline-seconds 10
+                      (when redirect-p (list :max-redirects 0)))
              (unwind-protect
                   (progn
-                    (check (= status 200) "the post returns the response status")
-                    (check (string= (read-line body) "data: hello")
-                           "the response body is an unbuffered event stream"))
-               (ignore-errors (close body))))
+                    (check (= status (if redirect-p 302 200)) "the post returns the response status")
+                    (when redirect-p
+                      (check (equal (response-header headers "location") "/unfollowed")
+                             "the post returns the redirect headers"))
+                    (check (and (open-stream-p body) (string= (read-line body) "data: hello"))
+                           "the post returns an open stream for the caller"))
+               (when (streamp body)
+                 (close body))))
         (bt:join-thread server)
         (ignore-errors (sb-bsd-sockets:socket-close listener))))
     (check (and (string= (first received) "{\"stream\":true}")
@@ -364,4 +372,5 @@
   (test-incomplete-response-retries)
   (test-credential-refresh)
   (test-sse-inactivity-deadline)
-  (test-event-stream-post))
+  (test-event-stream-post)
+  (test-event-stream-post :redirect-p t))
