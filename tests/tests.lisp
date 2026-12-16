@@ -602,6 +602,7 @@
   (cl-llm-provider-api::run-wire-tests)
   (cl-llm-provider-api::run-chat-tests)
   (cl-llm-provider-api::run-anthropic-tests)
+  (cl-llm-provider-api::run-kimi-code-tests)
   (cl-llm-provider-api::run-tool-search-tests)
   (cl-llm-provider-api::run-gemini-tests)
   (cl-llm-provider-api::run-gemini-code-assist-setup-tests)

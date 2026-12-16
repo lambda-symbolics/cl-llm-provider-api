@@ -375,7 +375,7 @@
               (string= (provider-error-code condition) "unsupported_content"))
          (format nil "Anthropic rejects persisted ~A" (first case)))))
     (let ((fallback
-           (anthropic--tool-result-block
+           (anthropic--tool-result-block provider
             (json-object "type" "function_call_output" "call_id" "fallback" "output"
                          (json-array (json-object "type" "future_content" "value" 1))))))
       (test-assert (stringp (json-get fallback "content"))
@@ -908,7 +908,7 @@
         (let* ((items         (provider-result-output-items result))
                (thinking-item (aref (json-get (first items) "content") 0))
                (redacted-item (aref (json-get (second items) "content") 0))
-               (messages      (anthropic--input-messages items))
+               (messages      (anthropic--input-messages provider items))
                (content       (json-get (first messages) "content")))
           (test-assert
            (and (= (length items) 2)

@@ -475,6 +475,12 @@
            #:output-sexp->json
            #:output-json-number-p
            #:anthropic-messages-provider
+           #:kimi-code-messages-provider
+           #:kimi-code-messages-endpoint
+           #:kimi-code-models-endpoint
+           #:kimi-code-messages-headers
+           #:kimi-code-models-headers
+           #:kimi-code-decode-models
            #:context-contribution-token-estimate))
 
 (in-package #:cl-llm-provider-api)

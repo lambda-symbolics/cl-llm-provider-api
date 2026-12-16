@@ -106,6 +106,20 @@ Alternate transports can use =VERTEX-REQUEST-URL=, =VERTEX-REQUEST-BODY=,
 and =VERTEX-REQUEST-HEADERS=. Model identifiers travel in the URL, not the
 HTTP body; Claude's =anthropic_version= travels in the body.
 
+* Kimi Code
+
+Load =cl-llm-provider-api/wire= and use =KIMI-CODE-MESSAGES-PROVIDER= to encode
+requests and decode streams through the Anthropic Messages protocol. Set
+=:reasoning-effort= in the =WIRE-REQUEST= options to ="low"=, ="high"=, or ="max"=.
+For models with fixed thinking, use ="on"=.
+
+1. Pass =:global= or =:mainland-cn= to =KIMI-CODE-MESSAGES-ENDPOINT= and
+   =KIMI-CODE-MODELS-ENDPOINT=.
+2. Use =KIMI-CODE-MESSAGES-HEADERS= for the POST and
+   =KIMI-CODE-MODELS-HEADERS= for the GET. Disable redirects on both requests
+   to keep the OAuth token on the selected host.
+3. Pass the successful models response body to =KIMI-CODE-DECODE-MODELS=.
+
 * Projected requests and execution
 
 Load =cl-llm-provider-api/wire= for Responses, Chat Completions, Anthropic

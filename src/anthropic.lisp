@@ -17,6 +17,14 @@
   (or (call-next-method)
       (= status 529)))
 
+(defgeneric anthropic--unsigned-thinking-p (provider)
+  (:documentation "Return true if PROVIDER accepts thinking blocks without signatures."))
+
+(defmethod anthropic--unsigned-thinking-p ((provider anthropic-messages-provider))
+  "Require signatures for Anthropic thinking blocks."
+  (declare (ignore provider))
+  nil)
+
 (defun anthropic--input-schema (schema)
   "Project SCHEMA without Anthropic's unsupported root composition keywords.
 
@@ -95,7 +103,16 @@ Nested composition and all other object constraints are preserved."
          :response-id nil
          :response    nil))
 
-(defun anthropic--content-block (part)
+(defun anthropic--thinking-block (provider thinking signature)
+  "Return a thinking block if THINKING and SIGNATURE are valid for PROVIDER."
+  (when (stringp thinking)
+    (cond
+      ((non-empty-string-p signature)
+       (json-object "type" "thinking" "thinking" thinking "signature" signature))
+      ((and (null signature) (anthropic--unsigned-thinking-p provider))
+       (json-object "type" "thinking" "thinking" thinking)))))
+
+(defun anthropic--content-block (provider part)
   "Translate one Responses content PART into an Anthropic content block."
   (let ((type (json-get part "type")))
     (cond
@@ -109,18 +126,9 @@ Nested composition and all other object constraints are preserved."
          (when source
            (json-object "type" "image" "source" source))))
       ((json-string= type "thinking")
-       (multiple-value-bind (thinking thinking-present-p)
-           (gethash "thinking" part)
-         (multiple-value-bind (signature signature-present-p)
-             (gethash "signature" part)
-           (when (and thinking-present-p
-                      (stringp thinking)
-                      signature-present-p
-                      (non-empty-string-p signature))
-             (json-object
-              "type" "thinking"
-              "thinking" thinking
-              "signature" signature)))))
+       (multiple-value-bind (signature present-p) (gethash "signature" part)
+         (when (or (not present-p) (non-empty-string-p signature))
+           (anthropic--thinking-block provider (gethash "thinking" part) signature))))
       ((and (json-string= type "redacted_thinking")
             (non-empty-string-p (json-get part "data")))
        (json-object "type" "redacted_thinking"
@@ -128,7 +136,7 @@ Nested composition and all other object constraints are preserved."
       (t
        nil))))
 
-(defun anthropic--content-blocks (content)
+(defun anthropic--content-blocks (provider content)
   "Translate Responses CONTENT and report whether every part was supported."
   (cond
     ((stringp content)
@@ -138,7 +146,7 @@ Nested composition and all other object constraints are preserved."
            (complete-p t))
        (loop for part across content
              for block = (and (json-object-p part)
-                              (anthropic--content-block part))
+                              (anthropic--content-block provider part))
              do (if block
                     (push block blocks)
                     (setf complete-p nil)))
@@ -170,7 +178,7 @@ Nested composition and all other object constraints are preserved."
                 tool-name)
      "input" input)))
 
-(defun anthropic--tool-result-block (item &key failed-p)
+(defun anthropic--tool-result-block (provider item &key failed-p)
   "Translate one Responses function-call output ITEM into a tool_result block.
 
 With FAILED-P the block says that the tool call failed."
@@ -188,7 +196,7 @@ With FAILED-P the block says that the tool call failed."
                      output)
                     ((vectorp output)
                      (multiple-value-bind (blocks complete-p)
-                         (anthropic--content-blocks output)
+                         (anthropic--content-blocks provider output)
                        (cond
                          ((and complete-p blocks)
                           (coerce blocks 'vector))
@@ -220,7 +228,7 @@ With FAILED-P the block says that the tool call failed."
                "content" (coerce (nreverse (anthropic--message-state-blocks state))
                                  'vector)))
 
-(defun anthropic--input-messages (items &key failed-output-p)
+(defun anthropic--input-messages (provider items &key failed-output-p)
   "Translate portable Responses ITEMS into alternating Anthropic messages.
 
 Developer and system items retain their transcript position as user content.
@@ -257,7 +265,7 @@ the result of a failed tool call."
              (append-message (role content)
                "Append translated CONTENT to a message with ROLE."
                (multiple-value-bind (blocks complete-p)
-                   (anthropic--content-blocks content)
+                   (anthropic--content-blocks provider content)
                  (unless (and complete-p blocks)
                    (anthropic--signal-request-conversion-failure
                     "A replayed message contains unsupported Anthropic content."))
@@ -291,7 +299,7 @@ the result of a failed tool call."
                  (anthropic--message-state-push state block)))
               ((json-string= type "function_call_output")
                (let* ((block   (anthropic--tool-result-block
-                                item
+                                provider item
                                 :failed-p (and failed-output-p
                                                (funcall failed-output-p item))))
                       (call-id (json-get block "tool_use_id")))
@@ -475,7 +483,7 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
        :headers headers :response-id response-id :data data))
     arguments))
 
-(defun anthropic--block-item (state &key headers response-id data)
+(defun anthropic--block-item (provider state &key headers response-id data)
   "Return STATE's completed portable output item, or NIL for empty text."
   (cond
     ((string= (anthropic--block-state-type state) "tool_use")
@@ -495,16 +503,16 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                   "content" (json-array (json-object "type" "redacted_thinking"
                                                        "data" (anthropic--block-state-initial-data state)))))
     ((string= (anthropic--block-state-type state) "thinking")
-     (let ((thinking  (get-output-stream-string (anthropic--block-state-text-stream state)))
-           (signature (get-output-stream-string (anthropic--block-state-signature-stream state))))
-       (unless (and (stringp thinking) (non-empty-string-p signature))
+     (let* ((thinking  (get-output-stream-string (anthropic--block-state-text-stream state)))
+            (signature (get-output-stream-string (anthropic--block-state-signature-stream state)))
+            (block     (anthropic--thinking-block provider thinking
+                                                 (and (non-empty-string-p signature) signature))))
+       (unless block
          (anthropic--signal-protocol-failure
           "The provider returned an unsigned thinking block."
           :headers headers :response-id response-id :data data))
        (json-object "type" "message" "status" "completed" "role" "assistant"
-                    "content" (json-array (json-object "type" "thinking"
-                                                         "thinking" thinking
-                                                         "signature" signature)))))
+                    "content" (json-array block))))
     (t
      (let ((text (get-output-stream-string (anthropic--block-state-text-stream state))))
        (when (plusp (length text))
@@ -863,7 +871,7 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                            :headers headers :response-id response-id :data data))
                         (setf (gethash index completed-blocks)
                               (anthropic--block-item
-                               state :headers headers :response-id response-id
+                                provider state :headers headers :response-id response-id
                                :data data))
                         (remhash index open-blocks))
                       (funcall event-callback
@@ -1018,9 +1026,9 @@ final durable message when they were merged into it."
          (cache-p    (getf options :cache-p t))
          (ttl        (getf options :cache-ttl))
          (failed-p   (getf options :failed-output-p))
-         (shared     (anthropic--input-messages (getf options :shared-items)
+         (shared     (anthropic--input-messages provider (getf options :shared-items)
                                                 :failed-output-p failed-p))
-         (history    (anthropic--input-messages (wire-request-items projection)
+         (history    (anthropic--input-messages provider (wire-request-items projection)
                                                 :failed-output-p failed-p))
          (durable
            (anthropic--append-messages
@@ -1036,7 +1044,7 @@ final durable message when they were merged into it."
            (anthropic--append-user-texts
             (anthropic--append-messages
              durable
-             (anthropic--input-messages (getf options :ephemeral-items)
+              (anthropic--input-messages provider (getf options :ephemeral-items)
                                         :failed-output-p failed-p))
             (wire-request-suffix projection)))
          (volatile   (+ (- (length messages) (length durable))
