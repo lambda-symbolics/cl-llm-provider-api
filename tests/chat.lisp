@@ -53,8 +53,8 @@
               (openai-compatible-provider-tests--stream-event
                (json-object "content" "partial") "chat-terminal-response"))
             response-stream-error)
-           ("clean EOF after finish reason" ,(finish-source "stop" :done-p nil)
-            response-stream-error)
+           ("clean EOF after validated finish reason" ,(finish-source "stop" :done-p nil)
+            provider-result)
            ("permanent structured error"
             ,(test-sse-event-string
               (json-object "error"
@@ -83,6 +83,9 @@
           (when (typep outcome 'response-stream-error)
             (test-assert (typep outcome 'provider-retryable-error)
              "unterminated Chat streams remain retryable"))
+          (when (string= name "clean EOF after validated finish reason")
+           (test-assert (= (json-get (provider-result-usage outcome) "total_tokens") 6)
+            "a stream that ends after its final reason keeps its usage"))
           (when (string= name "permanent structured error")
             (test-assert (not (typep outcome 'provider-retryable-error))
              "permanent Chat stream errors do not retry"))))))
