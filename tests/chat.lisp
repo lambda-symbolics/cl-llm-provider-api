@@ -88,6 +88,44 @@
              "permanent Chat stream errors do not retry"))))))
   nil)
 
+(defun openai-compatible-provider-tests--sse-framing (provider)
+  "Test that Chat Completions chunks tolerate missing SSE separators."
+  (let* ((first     (json-encode
+                     (openai-compatible-provider-tests--stream-event
+                      (json-object "content" "hello ") "chat-framing")))
+         (second    (json-encode
+                     (openai-compatible-provider-tests--stream-event
+                      (json-object "content" "world") "chat-framing" "stop")))
+         (multiline (format nil "data: {~%data:~%data: ~A~%~%"
+                            (subseq first 1))))
+    (dolist (source (list (format nil "data: ~A~%data: ~A~%data: [DONE]~%" first second)
+                         (format nil "data: ~A~C~%data: ~A~C~%data: [DONE]~C~%"
+                                 first #\Return second #\Return #\Return)
+                         (format nil "data: ~A~%~%: keepalive~%data: ~A~%data: [DONE]"
+                                 first second)
+                         (format nil "~Adata: ~A~%data: [DONE]~%~%" multiline second)))
+      (let* ((deltas nil)
+             (result (provider-consume-stream
+                      provider (make-string-input-stream source)
+                      (lambda (event)
+                        (when (typep event 'assistant-delta-event)
+                          (push (assistant-delta-event-text event) deltas))))))
+        (test-assert (equal (reverse deltas) '("hello " "world"))
+                     "Chat Completions emits adjacent chunks in order")
+        (test-assert (equal (provider-result-assistant-text result) "hello world")
+                     "Chat Completions retains the text of every chunk")))
+    (dolist (payload '("{broken}" "{\"choices\": []} trailing"))
+      (test-assert
+       (handler-case
+           (progn
+             (provider-consume-stream
+              provider (make-string-input-stream
+                        (format nil "data: ~A~%data: ~A~%~%data: [DONE]~%~%"
+                                first payload)) #'identity)
+             nil)
+         (provider-protocol-error () t))
+       "Chat Completions rejects malformed JSON after a complete chunk"))))
+
 (defun openai-compatible-provider-tests--object-parameters ()
   "Project composed tool schemas at the wire boundary without changing validation."
   (let* ((nested     (json-object "oneOf"
@@ -364,6 +402,7 @@
                     breakpoint))
            "shared items precede the history and end at their own breakpoint"))))
     (openai-compatible-provider-tests--terminal-semantics provider)
+    (openai-compatible-provider-tests--sse-framing provider)
     (let* ((text-event
             (openai-compatible-provider-tests--stream-event
              (json-object "content" "hello") "chat-test"))

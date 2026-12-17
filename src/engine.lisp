@@ -166,8 +166,10 @@ Application callbacks execute outside this boundary.")
   "The bounded line reader used by READ-SSE-DATA.
 Hosts may install a wrapper adding runtime-specific inactivity deadlines.")
 
-(defun read-sse-data (stream)
-  "Read one bounded SSE event's joined data field from STREAM."
+(defun read-sse-data (stream &key complete-data-p)
+  "Read one bounded SSE event as joined data lines from STREAM.
+If COMPLETE-DATA-P accepts the first data line, return it without waiting
+for a blank separator. Otherwise, join the data lines through the separator."
   (let ((data-stream          (make-string-output-stream))
         (data-character-count 0)
         (data-line-count      0))
@@ -197,7 +199,11 @@ Hosts may install a wrapper adding runtime-specific inactivity deadlines.")
                     (write-char #\Newline data-stream))
                   (write-string data data-stream)
                   (setf data-character-count next-count)
-                  (incf data-line-count))))))))))
+                  (incf data-line-count)
+                  (when (and (= data-line-count 1)
+                             complete-data-p
+                             (funcall complete-data-p data))
+                    (return (event-data))))))))))))
 
 
 ;;;; -- Bounded Retries --

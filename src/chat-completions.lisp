@@ -433,6 +433,10 @@ the registry's unique-name dispatch."
                (vector-push-extend detail retained)))
     remaining))
 
+(defun openai-compatible--complete-sse-data-p (data)
+  "Return true if DATA is a complete JSON object or the Chat Completions end marker."
+  (or (string= data "[DONE]") (json-object-source-p data)))
+
 (defmethod provider-consume-stream
            ((provider chat-completions-provider) stream event-callback &key headers)
   "Consume a Chat Completions SSE stream into a provider result."
@@ -448,7 +452,9 @@ the registry's unique-name dispatch."
         (tool-states      (make-hash-table :test #'equal))
         (completed-p      nil))
     (loop until completed-p
-          for data = (provider--read-sse-data stream headers)
+          ;; Some compatible gateways omit blank lines between complete chunks.
+          for data = (provider--read-sse-data
+                      stream headers :complete-data-p #'openai-compatible--complete-sse-data-p)
           do (cond
               ((eq data *sse-end-of-stream*)
                (provider--signal-stream-interruption headers

@@ -243,10 +243,10 @@ abandon the looping stream; the default reaction ignores the report."))
        'provider-error)
    :message message :status nil :request-id nil :response nil))
 
-(defun provider--read-sse-data (stream headers)
-  "Read one non-empty SSE payload and normalize transport EOF into a provider condition."
+(defun provider--read-sse-data (stream headers &key complete-data-p)
+  "Read nonempty SSE data using COMPLETE-DATA-P and normalize transport failures."
   (handler-case
-   (loop for data = (read-sse-data stream)
+   (loop for data = (read-sse-data stream :complete-data-p complete-data-p)
          unless (and (stringp data) (zerop (length data))) return data)
    (provider-error (condition) (error condition))
    (end-of-file nil
