@@ -99,6 +99,7 @@
                 #:provider-jittered-retry-delay
                 #:provider-model-context-window
                 #:provider-model-context-window-specified-p
+                #:provider-model-output-limit
                 #:provider-model-create
                 #:provider-model-discovery-error
                 #:provider-model-discovery-error-provider-name

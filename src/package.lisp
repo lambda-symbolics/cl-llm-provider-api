@@ -113,6 +113,7 @@
            #:provider-model-description
            #:provider-model-context-window
            #:provider-model-context-window-specified-p
+           #:provider-model-output-limit
            #:provider-model-reasoning-efforts
            #:provider-registration
            #:provider-registration-name

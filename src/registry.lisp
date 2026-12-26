@@ -44,6 +44,12 @@ Hosts may name a subclass carrying their own condition protocol.")
     :type     boolean
     :documentation
     "True when CONTEXT-WINDOW was declared or discovered, not filled from a default.")
+   (output-limit
+    :initarg       :output-limit
+    :initform      nil
+    :reader        provider-model-output-limit
+    :type          (or null (integer 1))
+    :documentation "The largest number of output tokens in one response, or NIL if the limit is unknown.")
    (reasoning-efforts
     :initarg       :reasoning-efforts
     :reader        provider-model-reasoning-efforts
@@ -277,8 +283,8 @@ called with the registry whenever the effective models may have changed."
   "Normalize model SPEC into metadata using REGISTRY's defaults.
 
 SPEC is a model name, an existing PROVIDER-MODEL, or a property list with
-:NAME, :DESCRIPTION, :CONTEXT-WINDOW and :REASONING-EFFORTS. An omitted
-:CONTEXT-WINDOW takes the default and does not count as specified."
+:NAME, :DESCRIPTION, :CONTEXT-WINDOW, :OUTPUT-LIMIT and :REASONING-EFFORTS. An
+omitted :CONTEXT-WINDOW takes the default and does not count as specified."
   (etypecase spec
     (provider-model
      spec)
@@ -298,9 +304,12 @@ SPEC is a model name, an existing PROVIDER-MODEL, or a property list with
        (multiple-value-bind (context-window specified-p) (registry--property spec :context-window)
          (unless (or (not specified-p) (typep context-window '(integer 1)))
            (registry--fail "Provider model ~A needs a positive :context-window." name))
-         (let ((reasoning-efforts
+         (let ((output-limit (getf spec :output-limit))
+               (reasoning-efforts
                  (getf spec :reasoning-efforts
                        (provider-registry-default-reasoning-efforts registry))))
+           (unless (typep output-limit '(or null (integer 1)))
+             (registry--fail "Provider model ~A needs a positive :output-limit." name))
            (unless (registry--reasoning-efforts-p reasoning-efforts)
              (registry--fail "Provider model ~A has invalid :reasoning-efforts." name))
            (make-instance 'provider-model
@@ -310,6 +319,7 @@ SPEC is a model name, an existing PROVIDER-MODEL, or a property list with
                                                           context-window
                                                           (provider-registry-default-context-window registry))
                           :context-window-specified-p specified-p
+                          :output-limit               output-limit
                           :reasoning-efforts          (copy-list reasoning-efforts))))))))
 
 
@@ -598,8 +608,8 @@ signals."
 (defun registry--merge-models (registry declared-models discovered-models)
   "Return DECLARED-MODELS followed by the other DISCOVERED-MODELS.
 
-A declared model keeps its description and reasoning efforts and gains the
-discovered context window only when it declares none."
+A declared model keeps its description and reasoning efforts. It gains the
+discovered context window or output limit only if it declares none."
   (let* ((discovered (registry--normalize-models registry discovered-models :allow-empty-p t))
          (by-name    (make-hash-table :test #'equal))
          (seen       (make-hash-table :test #'equal))
@@ -607,16 +617,24 @@ discovered context window only when it declares none."
     (dolist (model discovered)
       (setf (gethash (provider-model-name model) by-name) model))
     (dolist (declared declared-models)
-      (let ((match (gethash (provider-model-name declared) by-name)))
+      (let* ((match    (gethash (provider-model-name declared) by-name))
+             (window-p (and match
+                            (not (provider-model-context-window-specified-p declared))
+                            (provider-model-context-window-specified-p match)))
+             (limit-p  (and match
+                            (null (provider-model-output-limit declared))
+                            (provider-model-output-limit match))))
         (setf (gethash (provider-model-name declared) seen) t)
-        (push (if (and match
-                       (not (provider-model-context-window-specified-p declared))
-                       (provider-model-context-window-specified-p match))
+        (push (if (or window-p limit-p)
                   (make-instance 'provider-model
                                  :name                       (provider-model-name declared)
                                  :description                (provider-model-description declared)
-                                 :context-window             (provider-model-context-window match)
-                                 :context-window-specified-p t
+                                 :context-window             (provider-model-context-window
+                                                              (if window-p match declared))
+                                 :context-window-specified-p (or window-p
+                                                                 (provider-model-context-window-specified-p declared))
+                                 :output-limit               (provider-model-output-limit
+                                                              (if limit-p match declared))
                                  :reasoning-efforts
                                  (copy-list (provider-model-reasoning-efforts declared)))
                   declared)
@@ -704,6 +722,8 @@ discovered context window only when it declares none."
                 :description (provider-model-description model))
           (when (provider-model-context-window-specified-p model)
             (list :context-window (provider-model-context-window model)))
+          (when (provider-model-output-limit model)
+            (list :output-limit (provider-model-output-limit model)))
           (list :reasoning-efforts (copy-list (provider-model-reasoning-efforts model)))))
 
 (defun registry--write-cache (registry registration &key context models)
