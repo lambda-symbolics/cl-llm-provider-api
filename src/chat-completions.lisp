@@ -432,26 +432,51 @@ complete object is recorded."
         (setf (openai-compatible-tool-state-arguments-object state) arguments)))
     state))
 
-(defun openai-compatible--tool-delta-index (tool fallback-index)
-  "Return TOOL's wire index, or FALLBACK-INDEX when it declares no valid one."
-  (let ((index (json-get tool "index")))
-    (if (and (integerp index) (not (minusp index)))
-        index
-        fallback-index)))
+(defun openai-compatible--tool-delta-index (tool states position)
+  "Return the index of the tool call in STATES that the delta TOOL belongs to.
 
-(defun openai-compatible--choice-tool-deltas (delta)
-  "Return validated indexed tool DELTA pairs from one Chat Completions delta."
-  (let ((tool-deltas (json-get delta "tool_calls")))
-    (if (vectorp tool-deltas)
-        (loop for tool across tool-deltas
-              for fallback-index from 0
-              when (json-object-p tool)
-              collect (list (openai-compatible--tool-delta-index tool fallback-index)
-                            tool))
-        (let ((function-call (json-get delta "function_call")))
-          (if (json-object-p function-call)
-              (list (list 0 function-call))
-              nil)))))
+A valid index in TOOL has priority. Without an index, an identifier selects the
+call with the same identifier, or the last call if that call has no identifier.
+Otherwise, a new identifier starts a new call. If TOOL has neither an index nor
+an identifier, TOOL continues the call at POSITION, or the last call if POSITION
+is NIL."
+  (let ((index      (json-get tool "index"))
+        (identifier (json-get tool "id"))
+        (last-index (when (plusp (hash-table-count states))
+                      (loop for index being the hash-keys of states maximize index))))
+    (cond ((typep index '(integer 0))
+           index)
+          ((null last-index)
+           (or position 0))
+          ((non-empty-string-p identifier)
+           (or (loop for state being the hash-values of states using (hash-key index)
+                     when (equal (openai-compatible-tool-state-id state) identifier)
+                       return index)
+               (if (openai-compatible-tool-state-id (gethash last-index states))
+                   (1+ last-index)
+                   last-index)))
+          (t
+           (or position last-index)))))
+
+(defun openai-compatible--append-tool-deltas (states delta)
+  "Merge the tool calls of the Chat Completions DELTA into STATES.
+
+Returns true if DELTA contains tool calls."
+  (let* ((tool-calls    (json-get delta "tool_calls"))
+         (function-call (json-get delta "function_call"))
+         (tools         (cond ((vectorp tool-calls)
+                               (remove-if-not #'json-object-p tool-calls))
+                              ((json-object-p function-call)
+                               (vector function-call))
+                              (t
+                               #()))))
+    (loop for tool across tools
+          for position from 0
+          do (openai-compatible--append-tool-delta
+              states
+              (openai-compatible--tool-delta-index tool states (when (< 1 (length tools)) position))
+              tool))
+    (plusp (length tools))))
 
 (defun openai-compatible--stream-tool-states (states)
   "Return accumulated tool STATES in wire index order."
@@ -645,15 +670,9 @@ the registry's unique-name dispatch."
                                         (setf detail-budget
                                               (openrouter--append-reasoning-details
                                                delta details detail-budget :headers headers)))
-                                      (let ((tool-deltas
-                                              (openai-compatible--choice-tool-deltas delta)))
-                                        (dolist (tool-delta tool-deltas)
-                                          (openai-compatible--append-tool-delta
-                                           tool-states (first tool-delta)
-                                           (second tool-delta)))
-                                        (when tool-deltas
-                                          (funcall event-callback
-                                                   (make-instance 'generation-progress-event)))))
+                                      (when (openai-compatible--append-tool-deltas tool-states delta)
+                                        (funcall event-callback
+                                                 (make-instance 'generation-progress-event))))
                                     (when finish
                                       (unless (non-empty-string-p finish)
                                         (provider--signal-invalid-terminal-reason

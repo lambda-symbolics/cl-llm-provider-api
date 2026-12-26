@@ -238,6 +238,56 @@
                        "the tool arguments are complete")))))
   nil)
 
+(defun test-chat-tool-delta-indexes ()
+  "Test that tool deltas without an index are assigned to the correct tool calls."
+  (flet ((tool (id name arguments &optional index)
+           "Return a tool delta. ID, NAME and INDEX can be NIL."
+           (let ((delta (json-object "function" (json-object "arguments" arguments))))
+             (when id (setf (gethash "id" delta) id))
+             (when name (setf (gethash "name" (json-get delta "function")) name))
+             (when index (setf (gethash "index" delta) index))
+             delta)))
+    (loop for (name chunks expected)
+            in (list (list "separate calls"
+                           (list (list (tool "a" "read" "{}")) (list (tool "b" "write" "{}")))
+                           '(("a" "read" "{}") ("b" "write" "{}")))
+                     (list "fragments with an identifier"
+                           (list (list (tool "a" "read" "{\"n\":")) (list (tool "b" "write" "{}"))
+                                 (list (tool "a" nil "1}")))
+                           '(("a" "read" "{\"n\":1}") ("b" "write" "{}")))
+                     (list "fragments without an identifier"
+                           (list (list (tool "a" "read" "{}")) (list (tool "b" "write" "{\"n\":"))
+                                 (list (tool nil nil "1}")))
+                           '(("a" "read" "{}") ("b" "write" "{\"n\":1}")))
+                     (list "several calls in one chunk"
+                           (list (list (tool "a" "read" "{") (tool "b" "write" "{"))
+                                 (list (tool nil nil "}") (tool nil nil "}")))
+                           '(("a" "read" "{}") ("b" "write" "{}")))
+                     (list "explicit indexes"
+                           (list (list (tool "b" "write" "{" 1)) (list (tool "a" "read" "{}" 0))
+                                 (list (tool nil nil "}" 1)))
+                           '(("a" "read" "{}") ("b" "write" "{}"))))
+          for source = (with-output-to-string (stream)
+                         (dolist (chunk chunks)
+                           (write-string (test-sse-event-string
+                                          (openai-compatible-provider-tests--stream-event
+                                           (json-object "tool_calls" (coerce chunk 'vector)) "tools"))
+                                         stream))
+                         (write-string (test-sse-event-string
+                                        (openai-compatible-provider-tests--stream-event
+                                         (json-object) "tools" "tool_calls"))
+                                       stream)
+                         (format stream "data: [DONE]~2%"))
+          for items = (provider-result-output-items
+                       (provider-consume-stream (make-instance 'chat-completions-provider)
+                                                (make-string-input-stream source) #'identity))
+          do (test-assert (equal (loop for item in items
+                                       collect (list (json-get item "call_id") (json-get item "name")
+                                                     (json-get item "arguments")))
+                                 expected)
+                          (format nil "~A are decoded" name))))
+  nil)
+
 (defun test-chat-native-thinking ()
   "Test that native thinking blocks survive streaming and assistant replay in order."
   (labels ((text-part (text)
@@ -423,6 +473,7 @@
   (test-chat-tool-name-recovery)
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
+  (test-chat-tool-delta-indexes)
   (test-chat-native-thinking)
   (test-openrouter-chat-reasoning-details)
   (let ((provider (make-instance 'chat-completions-provider)))

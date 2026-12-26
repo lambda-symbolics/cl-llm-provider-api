@@ -340,8 +340,6 @@
            #:openai-compatible--fallback-tool-name
            #:openai-compatible--function-call-item
            #:openai-compatible--stream-tool-states
-           #:openai-compatible--choice-tool-deltas
-           #:openai-compatible--tool-delta-index
            #:openai-compatible--append-tool-delta
            #:openai-compatible-tool-state
            #:openai-compatible--chat-context-message
