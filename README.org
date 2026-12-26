@@ -255,11 +255,12 @@ metadata changes. Read its immutable accumulated snapshot with
 through =PROVIDER-COMPLETED-EVENT-METADATA= and =PROVIDER-RESULT-METADATA=.
 
 =PROVIDER-RESPONSE-METADATA= has readers ending in =-MODEL=, =-FINISH-REASON=,
-=-CACHE-WRITE-TOKENS=, and =-USAGE-OBSERVED-P=. The model comes only from the
+=-CACHE-WRITE-TOKENS=, and =-USAGE=. The model comes only from the
 response envelope, with its original spelling. Finish reasons retain protocol
 spelling, including unsuccessful terminal reasons. An absent model or reason is
 =NIL=. Cache-write tokens are =NIL= when unreported and =0= when explicitly
-reported as zero. Usage observation is independent of cache-write presence.
+reported as zero. The usage is the last portable usage that the response
+reported, or =NIL=.
 Omitted fields in later chunks do not erase earlier observations.
 
 Metadata events precede terminal validation, so keep the last snapshot in an
@@ -432,8 +433,10 @@ This also covers exhaustion before visible text, such as a reasoning-only
 response. Known token-limit reasons are retryable; filter and unknown reasons
 are terminal. Exhaustion of the generation retry budget signals
 =PROVIDER-STREAM-ABANDONED=. Every failed attempt is reported as a
-=PROVIDER-ATTEMPT-FAILED-EVENT= audit record, and waits use jittered exponential
-backoff. Hosts can mark other costly failures with =:GENERATION-STARTED-P T=
+=PROVIDER-ATTEMPT-FAILED-EVENT= audit record. The record contains the usage of
+the attempt if the provider reported one. Waits use jittered exponential
+backoff. =PROVIDER-ERROR-RETRY-AFTER= returns the seconds from the =Retry-After=
+header for a custom =:DELAY-FUNCTION=. Hosts can mark other costly failures with =:GENERATION-STARTED-P T=
 on =PROVIDER-RETRYABLE-ERROR=.
 
 =CALL-WITH-CREDENTIAL-REFRESH= retries an attempt once with a forced

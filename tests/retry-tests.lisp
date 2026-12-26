@@ -248,6 +248,36 @@ STREAMING-BUDGET is the number of retries after the generation started."
                   (string= (provider-incomplete-response-reason outcome) reason))
              "filter and unknown incomplete reasons are terminal"))))
 
+(defun test-failed-attempt-usage ()
+  "Test that the event for each failed attempt contains the usage that this attempt reported."
+  (let ((attempts 0)
+        (failures nil)
+        (usage    (json-object "prompt_tokens" 5 "completion_tokens" 7)))
+    (flet ((chunk (&rest fields)
+             "Return a Chat Completions stream event that contains FIELDS."
+             (format nil "data: ~A~2%" (json-encode (apply #'json-object "id" "r" fields)))))
+      (handler-case
+          (call-with-streaming-retries
+           (lambda (event-callback)
+             (provider-consume-stream
+              (make-instance 'chat-completions-provider)
+              (make-string-input-stream
+               (concatenate 'string
+                            (chunk "choices" (json-array (json-object "delta" (json-object "content" "partial")
+                                                                      "finish_reason" "length")))
+                            (if (= (incf attempts) 1)
+                                (chunk "choices" #() "usage" usage)
+                                "")
+                            (format nil "data: [DONE]~2%")))
+              event-callback))
+           (lambda (event)
+             (when (typep event 'provider-attempt-failed-event)
+               (push event failures)))
+           :maximum-streaming-retries 1 :sleep-function #'retry-tests--no-sleep)
+        (provider-stream-abandoned () nil))
+      (check (equalp (mapcar #'provider-attempt-failed-event-usage (reverse failures)) (list usage nil))
+             "usage after the finish reason belongs to the attempt that reported it"))))
+
 (defun test-credential-refresh ()
   "Exercise one forced refresh after a rejection and the exhausted hook."
   (flet ((rejection ()
@@ -383,6 +413,7 @@ STREAMING-BUDGET is the number of retries after the generation started."
   (test-streaming-retry-budget)
   (test-generation-progress-retries)
   (test-incomplete-response-retries)
+  (test-failed-attempt-usage)
   (test-credential-refresh)
   (test-sse-inactivity-deadline)
   (test-event-stream-post)

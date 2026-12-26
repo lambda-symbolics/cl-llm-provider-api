@@ -22,10 +22,9 @@
                        :reader        provider-response-metadata-cache-write-tokens
                        :type          (or null (integer 0))
                        :documentation "Observed cache creation tokens; NIL means unreported.")
-   (usage-observed-p :initarg :usage-observed-p :initform nil
-                     :reader        provider-response-metadata-usage-observed-p
-                     :type          boolean
-                     :documentation "Whether a wire usage object has been received.")
+   (usage :initarg :usage :initform nil :reader provider-response-metadata-usage
+          :type          t
+          :documentation "The last portable usage that the response reported, or NIL.")
    (reasoning-context :initarg :reasoning-context :initform nil
                       :reader provider-response-metadata-reasoning-context
                       :type   (or null string)
@@ -139,6 +138,12 @@ The model has begun generating, so retrying the request bills a fresh generation
     :reader        provider-attempt-failed-event-retryable-p
     :type          boolean
     :documentation "Whether the failure class is eligible for the retry ladder.")
+   (usage
+    :initarg       :usage
+    :initform      nil
+    :reader        provider-attempt-failed-event-usage
+    :type          t
+    :documentation "The portable usage that the provider reported for the failed attempt, or NIL.")
    (condition
     :initarg       :condition
     :reader        provider-attempt-failed-event-condition

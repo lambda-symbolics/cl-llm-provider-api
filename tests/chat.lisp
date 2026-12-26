@@ -38,6 +38,8 @@
         (case
          `(("normal completion" ,(finish-source "stop") provider-result)
            ("output truncation" ,(finish-source "length") provider-incomplete-response)
+           ("output truncation before a clean EOF" ,(finish-source "length" :done-p nil)
+            provider-incomplete-response)
            ("unknown finish reason" ,(finish-source "future_reason")
             provider-protocol-error)
            ("[DONE] before terminal"

@@ -71,6 +71,7 @@
                 #:provider-attempt-failed-event-attempt
                 #:provider-attempt-failed-event-output-received-p
                 #:provider-attempt-failed-event-retryable-p
+                #:provider-attempt-failed-event-usage
                 #:provider-boolean-property
                 #:provider-cache-write-tokens
                 #:provider-usage-snapshot
@@ -139,7 +140,7 @@
                 #:provider-response-metadata-finish-reason
                 #:provider-response-metadata-model
                 #:provider-response-metadata-reasoning-context
-                #:provider-response-metadata-usage-observed-p
+                #:provider-response-metadata-usage
                 #:provider-responses-hosted-tools
                 #:provider-responses-instructions-placement
                 #:provider-responses-reasoning-summary

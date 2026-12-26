@@ -9,7 +9,7 @@
            #:provider-response-metadata-finish-reason
            #:provider-response-metadata-reasoning-context
            #:provider-response-metadata-cache-write-tokens
-           #:provider-response-metadata-usage-observed-p
+           #:provider-response-metadata-usage
            #:provider-response-metadata-event
            #:provider-response-metadata-event-metadata
            #:provider-result-metadata
@@ -96,6 +96,7 @@
            #:provider-attempt-failed-event-elapsed-seconds
            #:provider-attempt-failed-event-output-received-p
            #:provider-attempt-failed-event-retryable-p
+           #:provider-attempt-failed-event-usage
            #:provider-attempt-failed-event-condition
            #:provider-stream-abandoned
            #:provider-stream-abandoned-attempts

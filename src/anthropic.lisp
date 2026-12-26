@@ -644,19 +644,25 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                      ((string= type "message_start")
                       (let ((message (json-get event "message")))
                         (when (json-object-p message)
-                          (setf metadata
-                                (provider--observe-response-metadata
-                                 provider metadata event-callback
-                                 :model (json-get message "model")
-                                 :usage (json-get message "usage"))))))
+                          (let ((message-usage (json-get message "usage")))
+                            (setf metadata
+                                  (provider--observe-response-metadata
+                                   provider metadata event-callback
+                                   :model          (json-get message "model")
+                                   :usage          message-usage
+                                   :portable-usage (and (json-object-p message-usage)
+                                                        (anthropic--portable-usage message-usage nil))))))))
                      ((string= type "message_delta")
-                      (let ((delta (json-get event "delta")))
+                      (let ((delta       (json-get event "delta"))
+                            (event-usage (json-get event "usage")))
                         (setf metadata
                               (provider--observe-response-metadata
                                provider metadata event-callback
-                               :finish-reason (and (json-object-p delta)
-                                                   (json-get delta "stop_reason"))
-                               :usage         (json-get event "usage"))))))
+                               :finish-reason  (and (json-object-p delta)
+                                                    (json-get delta "stop_reason"))
+                               :usage          event-usage
+                               :portable-usage (and (json-object-p event-usage)
+                                                    (anthropic--portable-usage start-usage event-usage)))))))
                    (cond
                      ((string= type "error")
                       (provider--signal-event-failure

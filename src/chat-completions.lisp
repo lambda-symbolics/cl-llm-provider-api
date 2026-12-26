@@ -657,13 +657,22 @@ the registry's unique-name dispatch."
                (vector-push-extend detail retained)))
     remaining))
 
+(defun openai-compatible--truncated-p (finish-reason)
+  "Return true if FINISH-REASON says that a token limit ended the response."
+  (not (null (member finish-reason
+                     '("length" "max_tokens" "max_output_tokens" "model_context_window_exceeded")
+                     :test #'equal))))
+
 (defun openai-compatible--complete-sse-data-p (data)
   "Return true if DATA is a complete JSON object or the Chat Completions end marker."
   (or (string= data "[DONE]") (json-object-source-p data)))
 
 (defmethod provider-consume-stream
            ((provider chat-completions-provider) stream event-callback &key headers)
-  "Consume a Chat Completions SSE stream into a provider result."
+  "Consume a Chat Completions SSE stream into a provider result.
+
+A truncated response is signalled after the end of the stream, because the usage
+can follow the finish reason."
   (let ((response-id      nil)
         (metadata         (make-instance 'provider-response-metadata))
         (usage            nil)
@@ -680,6 +689,8 @@ the registry's unique-name dispatch."
           for data = (provider--read-sse-data
                       stream headers :complete-data-p #'openai-compatible--complete-sse-data-p)
           do (cond
+              ((and (eq data *sse-end-of-stream*) (openai-compatible--truncated-p finish-reason))
+               (setf completed-p t))
               ((eq data *sse-end-of-stream*)
                (provider--signal-stream-interruption headers
                 "The provider stream closed before the [DONE] marker."))
@@ -745,16 +756,10 @@ the registry's unique-name dispatch."
                                         (provider--signal-invalid-terminal-reason
                                          finish headers :response-id response-id))
                                       (cond
-                                       ((member finish
-                                                '("length" "max_tokens"
-                                                  "max_output_tokens"
-                                                  "model_context_window_exceeded")
-                                                :test #'string=)
-                                        (provider--signal-incomplete-terminal finish
-                                         headers :response-id response-id))
-                                       ((member finish
-                                                '("stop" "tool_calls" "function_call")
-                                                :test #'string=)
+                                       ((or (openai-compatible--truncated-p finish)
+                                            (member finish
+                                                    '("stop" "tool_calls" "function_call")
+                                                    :test #'string=))
                                         (setf finish-reason finish))
                                        ((string= finish "error")
                                         (provider--signal-generation-failure
@@ -765,6 +770,8 @@ the registry's unique-name dispatch."
                                          response-id))))) (funcall event-callback
                                                                    (make-instance
                                                                     'provider-progress-event))))))))))
+    (when (openai-compatible--truncated-p finish-reason)
+      (provider--signal-incomplete-terminal finish-reason headers :response-id response-id))
     (let ((output-items   nil)
           (reasoning-text (get-output-stream-string reasoning-stream)))
       (when (or (plusp (length details)) (plusp (length reasoning-text)))

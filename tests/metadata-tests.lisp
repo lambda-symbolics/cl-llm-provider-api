@@ -105,7 +105,7 @@
                 (check (eql (provider-response-metadata-cache-write-tokens metadata)
                             (unless (eq cache ':missing) cache))
                        "~S/~S lost cache presence or value ~S" class outcome cache)
-                (check (provider-response-metadata-usage-observed-p metadata)
+                (check (provider-response-metadata-usage metadata)
                        "~S/~S lost observed usage" class outcome)
                 (check (null (provider-response-metadata-finish-reason (first snapshots)))
                        "an earlier snapshot changed after a terminal observation")
@@ -193,7 +193,7 @@
         (metadata-test--consume codex (metadata-test--events ':responses-api :cache 0))
       (declare (ignore events))
       (check (and (null (provider-response-metadata-cache-write-tokens (provider-result-metadata result)))
-                  (provider-response-metadata-usage-observed-p (provider-result-metadata result)))
+                  (provider-response-metadata-usage (provider-result-metadata result)))
              "Codex zero leaked through the stream boundary"))))
 
 (defun test-response-metadata-envelope-boundaries ()
@@ -207,7 +207,7 @@
       (declare (ignore events))
       (let ((metadata (provider-result-metadata result)))
         (check (null (provider-response-metadata-model metadata)) "generated or requested model leaked into metadata")
-        (check (not (provider-response-metadata-usage-observed-p metadata)) "absent usage became observed")))
+        (check (not (provider-response-metadata-usage metadata)) "absent usage became observed")))
     (multiple-value-bind (result events)
         (metadata-test--consume
          provider (list (json-object "type" "response.created" "response"

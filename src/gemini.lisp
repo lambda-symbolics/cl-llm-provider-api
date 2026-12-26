@@ -132,12 +132,13 @@ reason is a retryable interruption."
                         (setf response-id event-response-id))
                       (when (json-object-p response)
                         (let ((event-usage (json-get response "usageMetadata")))
+                          (when (json-object-p event-usage)
+                            (setf usage (gemini--usage event-usage)))
                           (setf metadata
                                 (provider--observe-response-metadata
                                  provider metadata event-callback
-                                 :model (json-get response "modelVersion") :usage event-usage))
-                          (when (json-object-p event-usage)
-                            (setf usage (gemini--usage event-usage))))
+                                 :model (json-get response "modelVersion")
+                                 :usage event-usage :portable-usage usage)))
                         (let ((candidates (json-get response "candidates")))
                           (when (vectorp candidates)
                             (loop for candidate across candidates

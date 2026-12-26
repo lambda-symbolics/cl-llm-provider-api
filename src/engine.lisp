@@ -287,7 +287,8 @@ spreads simultaneous clients apart. The result is a whole number of seconds from
 ATTEMPT-FUNCTION receives the event callback each attempt must stream through,
 so streamed reasoning, text and items are observed. Every failed attempt is
 reported to EVENT-CALLBACK as a PROVIDER-ATTEMPT-FAILED-EVENT before the
-ladder decides. Failures before generation may retry MAXIMUM-RETRIES times;
+ladder decides. The event contains the usage of the attempt if the provider
+reported one. Failures before generation may retry MAXIMUM-RETRIES times;
 retryable failures after output streamed or generation was confirmed are capped
 at MAXIMUM-STREAMING-RETRIES, after which the request ends with
 PROVIDER-STREAM-ABANDONED. DELAY-FUNCTION defaults to
@@ -296,14 +297,17 @@ CALL-WITH-ATTEMPT are passed to CALL-WITH-BOUNDED-RETRIES."
   (let ((attempt-number     0)
         (streaming-failures 0)
         (output-received-p  nil)
+        (usage              nil)
         (started-at         0))
     (labels ((observe-event (event)
-               "Note streamed output before forwarding EVENT."
-               (when (typep event '(or assistant-delta-event
-                                       reasoning-delta-event
-                                       generation-progress-event
-                                       provider-item-event))
-                 (setf output-received-p t))
+               "Note streamed output and reported usage before forwarding EVENT."
+               (typecase event
+                 ((or assistant-delta-event reasoning-delta-event
+                      generation-progress-event provider-item-event)
+                  (setf output-received-p t))
+                 (provider-response-metadata-event
+                  (setf usage (provider-response-metadata-usage
+                               (provider-response-metadata-event-metadata event)))))
                (funcall event-callback event))
 
              (elapsed-seconds ()
@@ -320,6 +324,7 @@ CALL-WITH-ATTEMPT are passed to CALL-WITH-BOUNDED-RETRIES."
                                          :elapsed-seconds   (elapsed-seconds)
                                          :output-received-p output-received-p
                                          :retryable-p       retryable-p
+                                         :usage             usage
                                          :condition         condition))
                  (when (and retryable-p
                             (or output-received-p
@@ -342,7 +347,8 @@ CALL-WITH-ATTEMPT are passed to CALL-WITH-BOUNDED-RETRIES."
                "Run one attempt with fresh output tracking."
                (incf attempt-number)
                (setf output-received-p nil
-                     started-at (get-internal-real-time))
+                     usage             nil
+                     started-at        (get-internal-real-time))
                (handler-bind ((provider-error
                                 (lambda (condition)
                                   (unless (typep condition 'provider-resample-requested)
