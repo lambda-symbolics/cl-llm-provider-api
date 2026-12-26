@@ -268,6 +268,9 @@ attempt-local callback when collecting metadata from failed streams. Each
 assistant output for retry budgets. Gemini envelope adapters use
 =PROVIDER-GEMINI-STREAM-RESPONSE= before metadata extraction, including Code Assist.
 
+Specialize =PROVIDER-USAGE-COMPLETE= for a Chat Completions service that omits
+counters if they are zero. The method returns the usage including those counters.
+
 Specialize =PROVIDER-CACHE-WRITE-TOKENS= on a service adapter when wire counters
 are synthetic. Its default method preserves explicit zero; an adapter can call
 =CALL-NEXT-METHOD= and return =NIL= for an unsupported structural zero.

@@ -690,6 +690,9 @@ the registry's unique-name dispatch."
                     "The provider stream ended before a validated finish reason.")))
               (t
                (let* ((event (provider--decode-sse-data data headers))
+                      (event-usage
+                       (and (json-object-p event) (json-get event "usage")
+                            (provider-usage-complete provider (json-get event "usage"))))
                       (error-object
                        (and (json-object-p event)
                             (provider--event-error-object event))))
@@ -697,13 +700,12 @@ the registry's unique-name dispatch."
                    (setf metadata
                          (provider--observe-response-metadata
                           provider metadata event-callback :model (json-get event "model")
-                          :usage                                  (json-get event "usage"))))
+                          :usage                                  event-usage)))
                  (when error-object
                    (provider--signal-event-failure event :type "error" :data data
                     :headers headers :response-id response-id))
                  (when (json-object-p event)
-                   (let ((event-id    (json-get event "id"))
-                         (event-usage (json-get event "usage")))
+                   (let ((event-id (json-get event "id")))
                      (when (non-empty-string-p event-id) (setf response-id event-id))
                      (when event-usage (setf usage event-usage)))
                    (let ((choices (json-get event "choices")))

@@ -411,6 +411,7 @@
            #:provider-wire-function-name--decode
            #:provider-usage--field
            #:provider-usage--nested-field
+           #:provider-usage-complete
            #:provider-usage-normalize
            #:provider-usage-snapshot
            #:provider-usage-merge

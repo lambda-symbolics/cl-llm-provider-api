@@ -34,6 +34,16 @@ rather than measured usage."))
   (declare (ignore provider))
   (provider-usage--cache-write-field usage))
 
+(defgeneric provider-usage-complete (provider usage)
+  (:documentation
+   "Return the wire USAGE including the counters that the service of PROVIDER omits if they are zero.
+A method must not modify USAGE."))
+
+(defmethod provider-usage-complete ((provider model-provider) usage)
+  "Return USAGE unchanged."
+  (declare (ignore provider))
+  usage)
+
 (defun provider-usage-normalize (usage)
   "Return USAGE with portable token and prompt-cache counters when available."
   (if (not (json-object-p usage))
