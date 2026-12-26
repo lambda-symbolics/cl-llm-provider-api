@@ -49,10 +49,12 @@ OpenRouter's top_provider.context_length and OpenCode's limit.context."
         (and (json-object-p limit)
              (model-list-token-count (json-get limit "context"))))))
 
-(defun model-list-decode (body &key entry-predicate)
+(defun model-list-decode (body &key entry-predicate entry-properties)
   "Decode model list response BODY into model specifications.
 
-ENTRY-PREDICATE, when given, keeps only the decoded entries it accepts. An
+ENTRY-PREDICATE, when given, keeps only the decoded entries it accepts.
+ENTRY-PROPERTIES, if given, is a function of one decoded entry. The function
+returns a property list that is added to the specification of the model. An
 invalid document or an entry without a string id signals
 PROVIDER-MODEL-LIST-ERROR."
   (let* ((decoded (handler-case (json-decode body)
@@ -70,9 +72,11 @@ PROVIDER-MODEL-LIST-ERROR."
                       :message "The model discovery response contained an invalid model entry."))
           when (or (null entry-predicate) (funcall entry-predicate entry))
             collect (let ((window (model-list-entry-context-window entry)))
-                      (if window
-                          (list :name identifier :context-window window)
-                          (list :name identifier))))))
+                      (append (list :name identifier)
+                              (when window
+                                (list :context-window window))
+                              (when entry-properties
+                                (funcall entry-properties entry)))))))
 
 (defun model-spec-name (spec)
   "Return the model identifier of model specification SPEC."

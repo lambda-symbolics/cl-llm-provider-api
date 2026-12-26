@@ -202,6 +202,14 @@
     (check (equal models '((:name "a" :context-window 4096) (:name "b" :context-window 8192)
                            (:name "c" :context-window 2048) (:name "d")))
            "context windows come from every known field and the predicate filters"))
+  (check (equal (model-list-decode "{\"data\": [{\"id\": \"a\", \"n_ctx\": 2048, \"limit\": {\"output\": 512}}, {\"id\": \"b\"}]}"
+                                   :entry-properties
+                                   (lambda (entry)
+                                     (let ((limit (cl-llm-provider-api::json-get entry "limit")))
+                                       (when limit
+                                         (list :output-limit (cl-llm-provider-api::json-get limit "output"))))))
+                '((:name "a" :context-window 2048 :output-limit 512) (:name "b")))
+         "the properties of an entry are added to the specification of the model")
   (dolist (case '(("\"limit\": {\"context\": 1000000, \"output\": 384000}" 1000000)
                   ("\"limit\": {\"context\": \"200000\"}" 200000)
                   ("\"limit\": {\"context\": 4096.0}" 4096)
