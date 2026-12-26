@@ -280,10 +280,14 @@ it had none, such as an assistant message carrying only tool calls."
   (name-stream (make-string-output-stream) :type stream :read-only t)
   (name-character-count 0 :type (integer 0))
   (arguments-stream (make-string-output-stream) :type stream :read-only t)
-  (arguments-character-count 0 :type (integer 0)))
+  (arguments-character-count 0 :type (integer 0))
+  (arguments-object nil :type (option json-object)))
 
 (defun openai-compatible--append-tool-delta (states index delta)
-  "Merge one Chat Completions tool DELTA into STATES and return its state."
+  "Merge one Chat Completions tool DELTA into STATES and return the state at INDEX.
+
+Arguments are fragments of a JSON string or a complete JSON object. The last
+complete object is recorded."
   (let ((state
          (or (gethash index states)
              (setf (gethash index states) (openai-compatible--tool-state index)))))
@@ -302,7 +306,9 @@ it had none, such as an assistant message carrying only tool calls."
       (when (stringp arguments)
         (write-string arguments (openai-compatible-tool-state-arguments-stream state))
         (incf (openai-compatible-tool-state-arguments-character-count state)
-              (length arguments))))
+              (length arguments)))
+      (when (json-object-p arguments)
+        (setf (openai-compatible-tool-state-arguments-object state) arguments)))
     state))
 
 (defun openai-compatible--tool-delta-index (tool fallback-index)
@@ -334,20 +340,27 @@ it had none, such as an assistant message carrying only tool calls."
    #'< :key #'openai-compatible-tool-state-index))
 
 (defun openai-compatible--function-call-item (state headers)
-  "Return one complete normalized Responses function-call item from STATE."
-  (let ((id (openai-compatible-tool-state-id state))
+  "Return one complete normalized Responses function-call item from STATE.
+
+String fragments of the arguments have priority over an argument object, because
+an empty object can be sent before the fragments."
+  (let ((id     (openai-compatible-tool-state-id state))
         (name
          (get-output-stream-string (openai-compatible-tool-state-name-stream state)))
         (arguments
          (get-output-stream-string
-          (openai-compatible-tool-state-arguments-stream state))))
+          (openai-compatible-tool-state-arguments-stream state)))
+        (object (openai-compatible-tool-state-arguments-object state)))
     (unless (and (non-empty-string-p id) (non-empty-string-p name))
       (provider--signal-stream-protocol-failure headers
        "The provider returned an incomplete tool call."))
     (json-object "type" "function_call" "call_id" id "name" name "arguments"
-     (if (zerop (length arguments))
-         "{}"
-         arguments))))
+     (cond ((plusp (length arguments))
+            arguments)
+           (object
+            (json-encode object))
+           (t
+            "{}")))))
 
 (defun openai-compatible--fallback-tool-name (name)
   "Split a canonical dotted tool NAME a model echoed instead of ours.
