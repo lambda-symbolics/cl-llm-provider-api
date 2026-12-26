@@ -288,6 +288,50 @@
                           (format nil "~A are decoded" name))))
   nil)
 
+(defun test-chat-content-references ()
+  "Test that references and adjacent thinking blocks have the same order in the replay as in the stream."
+  (labels ((text-part (text)
+             "Return a text chunk that contains TEXT."
+             (json-object "type" "text" "text" text))
+
+           (reference (&rest identifiers)
+             "Return a reference chunk that contains IDENTIFIERS."
+             (json-object "type" "reference" "reference_ids" (coerce identifiers 'vector)))
+
+           (thinking (text &rest fields)
+             "Return a thinking chunk that contains TEXT and FIELDS."
+             (apply #'json-object "type" "thinking" (append fields (list "thinking" (vector (text-part text)))))))
+    (let ((provider (make-instance 'chat-completions-provider)))
+      (loop for (deltas expected)
+              in (list (list (list (vector (thinking "First.") (thinking "Second." "signature" "sig")))
+                             (vector (thinking "First.") (thinking "Second." "signature" "sig")))
+                       (list (list "Paris is " (vector (text-part "large") (reference 0)) (vector (reference 1)) ".")
+                             (vector (text-part "Paris is large") (reference 0) (reference 1) (text-part ".")))
+                       (list (list (vector (thinking "Look.") (reference 0) (text-part "Yes.")))
+                             (vector (thinking "Look.") (reference 0) (text-part "Yes.")))
+                       (list (list (vector (reference 0)) (vector (thinking "Again.")) "Done.")
+                             (vector (reference 0) (thinking "Again.") (text-part "Done."))))
+            for source = (with-output-to-string (stream)
+                           (dolist (delta deltas)
+                             (write-string (test-sse-event-string
+                                            (openai-compatible-provider-tests--stream-event
+                                             (json-object "content" delta) "references"))
+                                           stream))
+                           (write-string (test-sse-event-string
+                                          (openai-compatible-provider-tests--stream-event
+                                           (json-object) "references" "stop"))
+                                         stream)
+                           (format stream "data: [DONE]~2%"))
+            for items = (provider-result-output-items
+                         (provider-consume-stream provider (make-string-input-stream source) #'identity))
+            for messages = (json-get (provider-request-object
+                                      provider (make-instance 'wire-request :model "m" :items items) #())
+                                     "messages")
+            do (test-assert (and (= (length messages) 2)
+                                 (equalp (json-get (aref messages 1) "content") expected))
+                            "one assistant message contains all chunks in their order"))))
+  nil)
+
 (defun test-chat-native-thinking ()
   "Test that native thinking blocks survive streaming and assistant replay in order."
   (labels ((text-part (text)
@@ -474,6 +518,7 @@
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
   (test-chat-tool-delta-indexes)
+  (test-chat-content-references)
   (test-chat-native-thinking)
   (test-openrouter-chat-reasoning-details)
   (let ((provider (make-instance 'chat-completions-provider)))

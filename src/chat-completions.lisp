@@ -182,21 +182,63 @@ of positive alternatives without mutating the host's validation schema."
      (t
       nil))))
 
+(defun openai-compatible--content-chunks (content references)
+  "Return CONTENT, a Chat Completions content value, as a list of content chunks.
+
+REFERENCES is a vector of native references. Each reference is placed at the
+recorded position in the text of CONTENT."
+  (let ((chunks  nil)
+        (offset  0)
+        (pending (coerce references 'list)))
+    (flet ((add-text (text start end)
+             "Add the part of TEXT between START and END."
+             (when (< start end)
+               (push (json-object "type" "text" "text" (subseq text start end)) chunks))))
+      (loop for part across (if (stringp content)
+                                (vector (json-object "type" "text" "text" content))
+                                content)
+            for text  = (json-get part "text")
+            for start = 0
+            do (if (stringp text)
+                   (progn
+                     (loop while (and pending
+                                      (<= (json-get (first pending) "position") (+ offset (length text))))
+                           do (let* ((reference (pop pending))
+                                     (end       (- (json-get reference "position") offset)))
+                                (add-text text start end)
+                                (push (json-get reference "reference") chunks)
+                                (setf start end)))
+                     (add-text text start (length text))
+                     (incf offset (length text)))
+                   (push part chunks)))
+      (dolist (reference pending)
+        (push (json-get reference "reference") chunks)))
+    (nreverse chunks)))
+
 (defun openai-compatible--chat-input-messages (items &key openrouter-p)
   "Translate portable Responses ITEMS into Chat Completions messages.
 
 If OPENROUTER-P is true, put the reasoning details on the assistant message
-that contains the associated text and tool calls. Native thinking blocks, text
-and tool calls of one response become one assistant message. The blocks and the
-text are the content chunks of the message, in their original order."
+that contains the associated text and tool calls. Native thinking blocks, text,
+references and tool calls of one response become one assistant message. The
+blocks, the text and the references are the content chunks of the message, in
+their original order."
   (let ((messages          nil)
         (chunks            nil)
+        (references        nil)
         (function-calls    nil)
         (pending-reasoning nil)
         (pending-details   nil)
         (assistant         nil))
-    (labels ((flush-assistant ()
+    (labels ((add-chunks (content)
+               "Add the chunks for CONTENT and the pending references."
+               (dolist (chunk (openai-compatible--content-chunks content references))
+                 (push chunk chunks))
+               (setf references nil))
+
+             (flush-assistant ()
                "Append the pending assistant message and clear the group."
+               (add-chunks "")
                (when (or assistant function-calls pending-details chunks)
                  (let* ((content (if chunks
                                      (coerce (reverse chunks) 'vector)
@@ -215,17 +257,16 @@ text are the content chunks of the message, in their original order."
                        chunks nil))))
       (dolist (item items)
         (cond
-         ((and (clinker-transcript:chat-reasoning-item-p item) (vectorp (json-get item "thinking")))
+         ((and (clinker-transcript:chat-reasoning-item-p item)
+               (or (json-get item "thinking") (json-get item "references")))
           (when (or assistant function-calls) (flush-assistant))
-          (loop for block across (json-get item "thinking")
-                do (push block chunks)))
-         ((and chunks (not function-calls) (clinker-transcript:message-item-p item)
+          (add-chunks "")
+          (loop for block across (json-get item "thinking" #())
+                do (push block chunks))
+          (setf references (json-get item "references")))
+         ((and (or chunks references) (not function-calls) (clinker-transcript:message-item-p item)
                (json-string= (json-get item "role") "assistant"))
-          (let ((content (openai-compatible--chat-content (json-get item "content"))))
-            (loop for chunk across (if (stringp content)
-                                       (vector (json-object "type" "text" "text" content))
-                                       content)
-                  do (push chunk chunks))))
+          (add-chunks (openai-compatible--chat-content (json-get item "content"))))
          ((clinker-transcript:chat-reasoning-item-p item)
           (when openrouter-p (flush-assistant))
           (setf pending-reasoning (json-get item "content")
@@ -288,9 +329,10 @@ it had none, such as an assistant message carrying only tool calls."
 
 (defstruct
     (openai-compatible-content-state (:constructor openai-compatible--content-state ()))
-  "Mutable accumulator for the visible text and the native thinking of one response."
+  "Mutable accumulator for the visible text, the native thinking and the references of one response."
   (text-stream (make-string-output-stream) :type stream :read-only t)
-  (text-p nil :type boolean)
+  (text-length 0 :type (integer 0))
+  (references nil :type list)
   (thinking-states nil :type list)
   (items nil :type list))
 
@@ -333,41 +375,56 @@ it had none, such as an assistant message carrying only tool calls."
                       (push part (openai-compatible-thinking-state-parts state))))))))
 
 (defun openai-compatible--finish-content (state)
-  "Move the accumulated thinking and text of STATE into output items.
+  "Move the accumulated thinking, references and text of STATE into output items.
 
-Returns all output items of STATE, with the newest item first."
-  (let ((thinking (openai-compatible-content-state-thinking-states state))
-        (text     (get-output-stream-string (openai-compatible-content-state-text-stream state))))
-    (when thinking
-      (push (json-object "type" "reasoning_content"
-                         "thinking" (map 'vector #'openai-compatible--thinking-block (reverse thinking)))
-            (openai-compatible-content-state-items state)))
+References are recorded with their positions in the text. Returns all output
+items of STATE, with the newest item first."
+  (let ((thinking   (openai-compatible-content-state-thinking-states state))
+        (references (openai-compatible-content-state-references state))
+        (text       (get-output-stream-string (openai-compatible-content-state-text-stream state))))
+    (when (or thinking references)
+      (let ((item (json-object "type" "reasoning_content")))
+        (when thinking
+          (setf (gethash "thinking" item)
+                (map 'vector #'openai-compatible--thinking-block (reverse thinking))))
+        (when references
+          (setf (gethash "references" item) (coerce (reverse references) 'vector)))
+        (push item (openai-compatible-content-state-items state))))
     (when (plusp (length text))
       (push (json-object "type" "message" "role" "assistant" "content"
                          (json-array (json-object "type" "output_text" "text" text)))
             (openai-compatible-content-state-items state)))
     (setf (openai-compatible-content-state-thinking-states state) nil
-          (openai-compatible-content-state-text-p state)          nil)
+          (openai-compatible-content-state-references state)      nil
+          (openai-compatible-content-state-text-length state)     0)
     (openai-compatible-content-state-items state)))
 
 (defun openai-compatible--consume-text (text state event-callback)
   "Add the visible TEXT to STATE and report the text to EVENT-CALLBACK."
   (write-string text (openai-compatible-content-state-text-stream state))
-  (when (plusp (length text))
-    (setf (openai-compatible-content-state-text-p state) t))
+  (incf (openai-compatible-content-state-text-length state) (length text))
   (funcall event-callback (make-instance 'assistant-delta-event :text text))
   nil)
 
-(defun openai-compatible--consume-thinking (chunk state event-callback)
+(defun openai-compatible--consume-reference (chunk state event-callback)
+  "Add the native reference CHUNK to STATE and report the generation to EVENT-CALLBACK."
+  (push (json-object "position" (openai-compatible-content-state-text-length state) "reference" chunk)
+        (openai-compatible-content-state-references state))
+  (funcall event-callback (make-instance 'generation-progress-event))
+  nil)
+
+(defun openai-compatible--consume-thinking (chunk state event-callback &key new-block-p)
   "Add the native thinking CHUNK to STATE and report the generation to EVENT-CALLBACK.
 
-CHUNK continues the last thinking block unless that block already has a
-signature. Thinking after visible text starts new output items, because the
-items must have the order of the chunks."
-  (when (openai-compatible-content-state-text-p state)
+CHUNK continues the last thinking block unless NEW-BLOCK-P is true or that block
+already has a signature. Thinking after visible text or a reference starts new
+output items, because the items must have the order of the chunks."
+  (when (or (plusp (openai-compatible-content-state-text-length state))
+            (openai-compatible-content-state-references state))
     (openai-compatible--finish-content state))
   (let ((thinking (first (openai-compatible-content-state-thinking-states state))))
     (when (or (null thinking)
+              new-block-p
               (json-get (openai-compatible-thinking-state-fields thinking) "signature"))
       (setf thinking (openai-compatible--thinking-state))
       (push thinking (openai-compatible-content-state-thinking-states state)))
@@ -379,14 +436,22 @@ items must have the order of the chunks."
   nil)
 
 (defun openai-compatible--consume-content (content state event-callback)
-  "Add the delta CONTENT, a string or an array of chunks, to STATE in the order of the chunks."
+  "Add the delta CONTENT, a string or an array of chunks, to STATE in the order of the chunks.
+
+A thinking block can continue in the next delta. However, two thinking chunks of
+one array are two blocks."
   (cond ((stringp content)
          (openai-compatible--consume-text content state event-callback))
         ((vectorp content)
-         (loop for chunk across content
+         (loop with thinking-p = nil
+               for chunk across content
                when (json-object-p chunk)
                  do (cond ((json-string= (json-get chunk "type") "thinking")
-                           (openai-compatible--consume-thinking chunk state event-callback))
+                           (openai-compatible--consume-thinking chunk state event-callback
+                                                                :new-block-p thinking-p)
+                           (setf thinking-p t))
+                          ((json-string= (json-get chunk "type") "reference")
+                           (openai-compatible--consume-reference chunk state event-callback))
                           ((stringp (json-get chunk "text"))
                            (openai-compatible--consume-text (json-get chunk "text") state event-callback))))))
   nil)

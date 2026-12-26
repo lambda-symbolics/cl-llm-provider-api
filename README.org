@@ -160,8 +160,10 @@ keeps the five-minute default.
 
 Some Chat Completions services, such as Mistral, send native thinking blocks as
 content chunks. The decoder stores the blocks in the =thinking= field of
-=reasoning_content= items. The encoder sends the blocks, the text and the tool
-calls of one response back as one assistant message.
+=reasoning_content= items. Native reference chunks are stored in the
+=references= field of these items with their positions in the text. The encoder
+sends the blocks, the text, the references and the tool calls of one response
+back as one assistant message.
 
 Messages projects root =oneOf=, =allOf=, and =anyOf= tool-schema constraints into
 an =input_schema.description= annotation because Anthropic rejects those keywords
