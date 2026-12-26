@@ -343,7 +343,6 @@
            #:openai-compatible--tool-delta-index
            #:openai-compatible--append-tool-delta
            #:openai-compatible-tool-state
-           #:openai-compatible--delta-text
            #:openai-compatible--chat-context-message
            #:openai-compatible--chat-system-message
            #:openai-compatible--chat-input-messages

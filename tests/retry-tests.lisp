@@ -115,8 +115,10 @@
                   '(1 2 3 4 5 6 7 8 20))
            "jittered delays stay within twenty percent of the doubling base")))
 
-(defun retry-tests--decoder-attempts (provider events)
-  "Return how many attempts a request makes when each stream sends EVENTS, then ends early."
+(defun retry-tests--decoder-attempts (provider events &key (streaming-budget 2))
+  "Return how many attempts a request makes when each stream sends EVENTS, then ends early.
+
+STREAMING-BUDGET is the number of retries after the generation started."
   (let ((attempts 0))
     (handler-case
         (call-with-streaming-retries
@@ -130,7 +132,7 @@
                  (format stream "data: ~A~2%" (json-encode event)))))
             event-callback))
          (lambda (event) (declare (ignore event)) nil)
-         :maximum-retries 6 :maximum-streaming-retries 2
+         :maximum-retries 6 :maximum-streaming-retries streaming-budget
          :sleep-function #'retry-tests--no-sleep)
       (provider-error ()
         nil))
@@ -166,7 +168,18 @@
       (check (= 7 (retry-tests--decoder-attempts
                    (make-instance 'model-provider)
                    (list (json-object "type" "response.created" "response" (json-object "id" "r")))))
-             "a stream without generated output keeps the full transient ladder"))))
+             "a stream without generated output keeps the full transient ladder")
+      (dolist (delta (list (json-object "content" "partial")
+                           (json-object "reasoning_content" "partial")
+                           (json-object "content" (vector (json-object "type" "thinking" "thinking"
+                                                                       (vector (json-object "type" "text"
+                                                                                            "text" "partial")))))
+                           (json-object "content" (vector (json-object "type" "thinking" "thinking" #())))))
+        (let ((events (list (json-object "choices" (vector (json-object "delta" delta))))))
+          (check (and (= 3 (retry-tests--decoder-attempts (make-instance 'chat-completions-provider) events))
+                      (= 1 (retry-tests--decoder-attempts (make-instance 'chat-completions-provider) events
+                                                          :streaming-budget 0)))
+                 "visible text, flat reasoning and native thinking use the generation budget"))))))
 
 (defun test-incomplete-response-retries ()
   "Retry token exhaustion within the generation budget, including hidden output."

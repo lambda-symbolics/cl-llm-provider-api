@@ -216,6 +216,107 @@
                  "canonical dotted echoes recover their namespace"))
   nil)
 
+(defun test-chat-tool-arguments ()
+  "Test that string fragments and complete objects both produce the tool arguments."
+  (let ((object (json-object "n" 42)))
+    (dolist (case (list (list '("{\"n\":" "42}") "{\"n\":42}")
+                        (list (list object) "{\"n\":42}")
+                        (list (list "" object) "{\"n\":42}")
+                        (list (list (json-object) "{\"n\":" "42}") "{\"n\":42}")
+                        (list (list (json-object)) "{}")
+                        (list '() "{}")))
+      (destructuring-bind (fragments expected) case
+        (let ((states (make-hash-table)))
+          (openai-compatible--append-tool-delta
+           states 0 (json-object "id" "call" "function" (json-object "name" "read")))
+          (dolist (fragment fragments)
+            (openai-compatible--append-tool-delta
+             states 0 (json-object "function" (json-object "arguments" fragment))))
+          (test-assert (equal (json-get (openai-compatible--function-call-item (gethash 0 states) nil)
+                                        "arguments")
+                              expected)
+                       "the tool arguments are complete")))))
+  nil)
+
+(defun test-chat-native-thinking ()
+  "Test that native thinking blocks survive streaming and assistant replay in order."
+  (labels ((text-part (text)
+             "Return a text chunk that contains TEXT."
+             (json-object "type" "text" "text" text))
+
+           (thinking (text &rest fields)
+             "Return a thinking chunk that contains TEXT and FIELDS."
+             (apply #'json-object "type" "thinking" (append fields (list "thinking" (vector (text-part text))))))
+
+           (message (role text)
+             "Return a message item from ROLE that contains TEXT."
+             (json-object "type" "message" "role" role "content"
+                          (vector (json-object "type" (if (string= role "user") "input_text" "output_text")
+                                               "text" text)))))
+    (let* ((provider  (make-instance 'chat-completions-provider))
+           (reference (json-object "type" "tool_reference" "title" "Manual"))
+           (events    nil)
+           (source
+             (with-output-to-string (stream)
+               (loop for (delta finish)
+                       in (list (list (json-object "content" (vector (thinking "Let "))))
+                                (list (json-object "content" (vector (thinking "me see." "signature" "sig-a"))))
+                                (list (json-object "content" (vector (json-object "type" "thinking"
+                                                                                  "thinking" (vector reference)))))
+                                (list (json-object "content" (vector (thinking "More.") (text-part "Answer "))))
+                                (list (json-object "content" "one."))
+                                (list (json-object "content" (vector (thinking "Again."))))
+                                (list (json-object "content" "Two."))
+                                (list (json-object "tool_calls"
+                                                   (vector (json-object "id" "call-n" "function"
+                                                                        (json-object "name" "read" "arguments"
+                                                                                     (json-object "n" 42)))))
+                                      "tool_calls"))
+                     do (write-string (test-sse-event-string
+                                       (openai-compatible-provider-tests--stream-event delta "native" finish))
+                                      stream))
+               (format stream "data: [DONE]~2%")))
+           (items     (provider-result-output-items
+                       (provider-consume-stream provider (make-string-input-stream source)
+                                                (lambda (event) (push event events)))))
+           (blocks    (vector (thinking "Let me see." "signature" "sig-a")
+                              (json-object "type" "thinking" "thinking" (vector reference (text-part "More.")))))
+           (output    (json-object "type" "function_call_output" "call_id" "call-n" "output" "Done.")))
+      (flet ((replay (items)
+               "Return the encoded messages for ITEMS without the system message."
+               (subseq (json-get (provider-request-object
+                                  provider (make-instance 'wire-request :model "m" :items items) #())
+                                 "messages")
+                       1)))
+        (test-assert (equalp (butlast items)
+                             (list (json-object "type" "reasoning_content" "thinking" blocks)
+                                   (message "assistant" "Answer one.")
+                                   (json-object "type" "reasoning_content" "thinking" (vector (thinking "Again.")))
+                                   (message "assistant" "Two.")))
+                     "thinking blocks and visible text have the order of the chunks")
+        (test-assert (equal (loop for event in (reverse events)
+                                  when (typep event 'reasoning-delta-event)
+                                    collect (reasoning-delta-event-text event))
+                            '("Let " "me see." "More." "Again."))
+                     "thinking is reported during the stream")
+        (let ((messages (replay (append (list (message "user" "Start.")) items (list output)))))
+          (test-assert (and (= (length messages) 3)
+                            (equalp (json-get (aref messages 1) "content")
+                                    (concatenate 'vector blocks
+                                                 (vector (text-part "Answer one.") (thinking "Again.")
+                                                         (text-part "Two."))))
+                            (= (length (json-get (aref messages 1) "tool_calls")) 1)
+                            (not (nth-value 1 (gethash "reasoning_content" (aref messages 1)))))
+                       "one assistant message contains all chunks and the tool call"))
+        (let ((messages (replay (list (message "user" "Start.") (first items) (second items)
+                                      (message "user" "Next.") (first items)))))
+          (test-assert (and (equal (map 'list (lambda (message) (json-get message "role")) messages)
+                                   '("user" "assistant" "user" "assistant"))
+                            (= (length (json-get (aref messages 1) "content")) 3)
+                            (equalp (json-get (aref messages 3) "content") blocks))
+                       "answers without tool calls replay the thinking of their own response")))))
+  nil)
+
 (defclass test-openrouter-chat-provider (chat-completions-provider)
   ()
   (:documentation "An offline OpenRouter Chat Completions provider."))
@@ -321,6 +422,8 @@
   "Run Chat Completions encoding and streamed terminal fixtures."
   (test-chat-tool-name-recovery)
   (openai-compatible-provider-tests--object-parameters)
+  (test-chat-tool-arguments)
+  (test-chat-native-thinking)
   (test-openrouter-chat-reasoning-details)
   (let ((provider (make-instance 'chat-completions-provider)))
     (let* ((call-a

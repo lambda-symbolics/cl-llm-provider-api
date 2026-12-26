@@ -186,28 +186,46 @@ of positive alternatives without mutating the host's validation schema."
   "Translate portable Responses ITEMS into Chat Completions messages.
 
 If OPENROUTER-P is true, put the reasoning details on the assistant message
-that contains the associated text and tool calls."
+that contains the associated text and tool calls. Native thinking blocks, text
+and tool calls of one response become one assistant message. The blocks and the
+text are the content chunks of the message, in their original order."
   (let ((messages          nil)
+        (chunks            nil)
         (function-calls    nil)
         (pending-reasoning nil)
         (pending-details   nil)
         (assistant         nil))
     (labels ((flush-assistant ()
                "Append the pending assistant message and clear the group."
-               (when (or assistant function-calls pending-details)
-                 (let ((message (if function-calls
-                                    (openai-compatible--chat-function-calls
-                                      (nreverse function-calls)
-                                      :content (and assistant (json-get assistant "content")))
-                                    (or assistant (json-object "role" "assistant" "content" "")))))
+               (when (or assistant function-calls pending-details chunks)
+                 (let* ((content (if chunks
+                                     (coerce (reverse chunks) 'vector)
+                                     (and assistant (json-get assistant "content"))))
+                        (message (if function-calls
+                                     (openai-compatible--chat-function-calls
+                                       (nreverse function-calls) :content content)
+                                     (or assistant
+                                         (json-object "role" "assistant" "content" (or content ""))))))
                    (when pending-reasoning
                      (setf (gethash "reasoning_content" message) pending-reasoning))
                    (when pending-details
                      (setf (gethash "reasoning_details" message) pending-details))
                    (push message messages))
-                 (setf assistant nil function-calls nil pending-reasoning nil pending-details nil))))
+                 (setf assistant nil function-calls nil pending-reasoning nil pending-details nil
+                       chunks nil))))
       (dolist (item items)
         (cond
+         ((and (clinker-transcript:chat-reasoning-item-p item) (vectorp (json-get item "thinking")))
+          (when (or assistant function-calls) (flush-assistant))
+          (loop for block across (json-get item "thinking")
+                do (push block chunks)))
+         ((and chunks (not function-calls) (clinker-transcript:message-item-p item)
+               (json-string= (json-get item "role") "assistant"))
+          (let ((content (openai-compatible--chat-content (json-get item "content"))))
+            (loop for chunk across (if (stringp content)
+                                       (vector (json-object "type" "text" "text" content))
+                                       content)
+                  do (push chunk chunks))))
          ((clinker-transcript:chat-reasoning-item-p item)
           (when openrouter-p (flush-assistant))
           (setf pending-reasoning (json-get item "content")
@@ -259,18 +277,121 @@ it had none, such as an assistant message carrying only tool calls."
          (format nil "~{~A~^~%~%~}" (remove-if-not #'non-empty-string-p texts))))
     (when (non-empty-string-p content) (json-object "role" "user" "content" content))))
 
-(defun openai-compatible--delta-text (value)
-  "Return visible text from a Chat Completions delta VALUE."
-  (cond ((stringp value)
-         value)
-        ((vectorp value)
-         (let ((parts
-                (loop for part across value
-                      when (and (json-object-p part) (stringp (json-get part "text")))
-                      collect (json-get part "text"))))
-           (and parts (format nil "~{~A~^~%~}" parts))))
-        (t
-         nil)))
+;;; Streamed content
+
+(defstruct
+    (openai-compatible-thinking-state (:constructor openai-compatible--thinking-state ()))
+  "Mutable accumulator for one native thinking block."
+  (fields (json-object) :type json-object :read-only t)
+  (text-stream (make-string-output-stream) :type stream :read-only t)
+  (parts nil :type list))
+
+(defstruct
+    (openai-compatible-content-state (:constructor openai-compatible--content-state ()))
+  "Mutable accumulator for the visible text and the native thinking of one response."
+  (text-stream (make-string-output-stream) :type stream :read-only t)
+  (text-p nil :type boolean)
+  (thinking-states nil :type list)
+  (items nil :type list))
+
+(defun openai-compatible--finish-thinking-text (state)
+  "Move the accumulated text of the thinking block STATE into a text part."
+  (let ((text (get-output-stream-string (openai-compatible-thinking-state-text-stream state))))
+    (when (plusp (length text))
+      (push (json-object "type" "text" "text" text)
+            (openai-compatible-thinking-state-parts state))))
+  nil)
+
+(defun openai-compatible--thinking-block (state)
+  "Return the complete native thinking block for STATE."
+  (openai-compatible--finish-thinking-text state)
+  (let ((fields (openai-compatible-thinking-state-fields state)))
+    (setf (gethash "thinking" fields)
+          (coerce (reverse (openai-compatible-thinking-state-parts state)) 'vector))
+    fields))
+
+(defun openai-compatible--append-thinking (chunk state)
+  "Add the streamed thinking CHUNK to the thinking block STATE and return the text of CHUNK."
+  (maphash (lambda (name value)
+             (unless (string= name "thinking")
+               (setf (gethash name (openai-compatible-thinking-state-fields state)) value)))
+           chunk)
+  (let ((thinking (json-get chunk "thinking")))
+    (with-output-to-string (chunk-text)
+      (loop for part across (cond ((stringp thinking)
+                                   (vector (json-object "type" "text" "text" thinking)))
+                                  ((vectorp thinking)
+                                   thinking)
+                                  (t
+                                   #()))
+            for text = (and (json-object-p part) (json-get part "text"))
+            do (cond ((stringp text)
+                      (write-string text (openai-compatible-thinking-state-text-stream state))
+                      (write-string text chunk-text))
+                     (t
+                      (openai-compatible--finish-thinking-text state)
+                      (push part (openai-compatible-thinking-state-parts state))))))))
+
+(defun openai-compatible--finish-content (state)
+  "Move the accumulated thinking and text of STATE into output items.
+
+Returns all output items of STATE, with the newest item first."
+  (let ((thinking (openai-compatible-content-state-thinking-states state))
+        (text     (get-output-stream-string (openai-compatible-content-state-text-stream state))))
+    (when thinking
+      (push (json-object "type" "reasoning_content"
+                         "thinking" (map 'vector #'openai-compatible--thinking-block (reverse thinking)))
+            (openai-compatible-content-state-items state)))
+    (when (plusp (length text))
+      (push (json-object "type" "message" "role" "assistant" "content"
+                         (json-array (json-object "type" "output_text" "text" text)))
+            (openai-compatible-content-state-items state)))
+    (setf (openai-compatible-content-state-thinking-states state) nil
+          (openai-compatible-content-state-text-p state)          nil)
+    (openai-compatible-content-state-items state)))
+
+(defun openai-compatible--consume-text (text state event-callback)
+  "Add the visible TEXT to STATE and report the text to EVENT-CALLBACK."
+  (write-string text (openai-compatible-content-state-text-stream state))
+  (when (plusp (length text))
+    (setf (openai-compatible-content-state-text-p state) t))
+  (funcall event-callback (make-instance 'assistant-delta-event :text text))
+  nil)
+
+(defun openai-compatible--consume-thinking (chunk state event-callback)
+  "Add the native thinking CHUNK to STATE and report the generation to EVENT-CALLBACK.
+
+CHUNK continues the last thinking block unless that block already has a
+signature. Thinking after visible text starts new output items, because the
+items must have the order of the chunks."
+  (when (openai-compatible-content-state-text-p state)
+    (openai-compatible--finish-content state))
+  (let ((thinking (first (openai-compatible-content-state-thinking-states state))))
+    (when (or (null thinking)
+              (json-get (openai-compatible-thinking-state-fields thinking) "signature"))
+      (setf thinking (openai-compatible--thinking-state))
+      (push thinking (openai-compatible-content-state-thinking-states state)))
+    (let ((text (openai-compatible--append-thinking chunk thinking)))
+      (funcall event-callback
+               (if (plusp (length text))
+                   (make-instance 'reasoning-delta-event :text text)
+                   (make-instance 'generation-progress-event)))))
+  nil)
+
+(defun openai-compatible--consume-content (content state event-callback)
+  "Add the delta CONTENT, a string or an array of chunks, to STATE in the order of the chunks."
+  (cond ((stringp content)
+         (openai-compatible--consume-text content state event-callback))
+        ((vectorp content)
+         (loop for chunk across content
+               when (json-object-p chunk)
+                 do (cond ((json-string= (json-get chunk "type") "thinking")
+                           (openai-compatible--consume-thinking chunk state event-callback))
+                          ((stringp (json-get chunk "text"))
+                           (openai-compatible--consume-text (json-get chunk "text") state event-callback))))))
+  nil)
+
+;;; Streamed tool calls
 
 (defstruct
     (openai-compatible-tool-state (:constructor openai-compatible--tool-state (index)))
@@ -457,7 +578,7 @@ the registry's unique-name dispatch."
         (metadata         (make-instance 'provider-response-metadata))
         (usage            nil)
         (finish-reason    nil)
-        (text-stream      (make-string-output-stream))
+        (content-state    (openai-compatible--content-state))
         (reasoning-stream (make-string-output-stream))
         (openrouter-p     (eq (provider-family provider) ':openrouter))
         (details          (make-array 0 :adjustable t :fill-pointer 0))
@@ -502,10 +623,6 @@ the registry's unique-name dispatch."
                                do (let* ((delta
                                           (or (json-get choice "delta")
                                               (json-get choice "message")))
-                                         (text
-                                          (and (json-object-p delta)
-                                               (openai-compatible--delta-text
-                                                (json-get delta "content"))))
                                          (reasoning
                                           (and (json-object-p delta)
                                                (or (json-get delta "reasoning_content")
@@ -515,11 +632,9 @@ the registry's unique-name dispatch."
                                     (setf metadata
                                           (provider--observe-response-metadata
                                            provider metadata event-callback :finish-reason finish))
-                                    (when text
-                                      (write-string text text-stream)
-                                      (funcall event-callback
-                                               (make-instance 'assistant-delta-event
-                                                              :text text)))
+                                    (when (json-object-p delta)
+                                      (openai-compatible--consume-content
+                                       (json-get delta "content") content-state event-callback))
                                     (when (stringp reasoning)
                                       (write-string reasoning reasoning-stream)
                                       (funcall event-callback
@@ -565,8 +680,7 @@ the registry's unique-name dispatch."
                                                                    (make-instance
                                                                     'provider-progress-event))))))))))
     (let ((output-items   nil)
-          (reasoning-text (get-output-stream-string reasoning-stream))
-          (assistant-text (get-output-stream-string text-stream)))
+          (reasoning-text (get-output-stream-string reasoning-stream)))
       (when (or (plusp (length details)) (plusp (length reasoning-text)))
         (let ((item (json-object "type" "reasoning_content")))
           (when (plusp (length reasoning-text))
@@ -574,11 +688,7 @@ the registry's unique-name dispatch."
           (when (plusp (length details))
             (setf (gethash "reasoning_details" item) (subseq details 0)))
           (push item output-items)))
-      (when (plusp (length assistant-text))
-        (push
-         (json-object "type" "message" "role" "assistant" "content"
-          (json-array (json-object "type" "output_text" "text" assistant-text)))
-         output-items))
+      (setf output-items (append (openai-compatible--finish-content content-state) output-items))
       (let* ((states (openai-compatible--stream-tool-states tool-states))
              (tool-call-p
               (some

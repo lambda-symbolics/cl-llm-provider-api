@@ -158,6 +158,11 @@ They follow the durable history, past its cache breakpoint. Messages also accept
 and =:cache-ttl=, a lifetime such as ="1h"= given to every cache marker; NIL
 keeps the five-minute default.
 
+Some Chat Completions services, such as Mistral, send native thinking blocks as
+content chunks. The decoder stores the blocks in the =thinking= field of
+=reasoning_content= items. The encoder sends the blocks, the text and the tool
+calls of one response back as one assistant message.
+
 Messages projects root =oneOf=, =allOf=, and =anyOf= tool-schema constraints into
 an =input_schema.description= annotation because Anthropic rejects those keywords
 at the root. Nested composition, properties, and unconditional requirements are
