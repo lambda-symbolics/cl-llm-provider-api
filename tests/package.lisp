@@ -85,6 +85,7 @@
                 #:provider-credential-manager
                 #:provider-enum-schema
                 #:provider-error
+                #:provider-error-retry-after
                 #:provider-error-request-id
                 #:provider-error-response-id
                 #:provider-event

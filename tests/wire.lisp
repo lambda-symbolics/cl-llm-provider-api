@@ -409,7 +409,15 @@
                           "the explanation in the error body is retained")
              (test-assert (and (equal (provider-error-code condition) code)
                                (eql (provider-error-status condition) 400))
-                          "the condition contains the top-level error code")))
+                          "the condition contains the top-level error code"))
+    (loop for (value seconds) in '(("7" 7) ("Fri, 25 Dec 2026 10:00:00 GMT" nil) (nil nil))
+          for condition = (handler-case
+                              (provider--signal-http-status-failure
+                               (make-instance 'model-provider) 429
+                               :headers (when value (list (cons "retry-after" value))))
+                            (provider-error (condition) condition))
+          do (test-assert (eql (provider-error-retry-after condition) seconds)
+                          "the condition contains the seconds of the Retry-After header")))
   nil)
 
 (defun run-wire-tests ()

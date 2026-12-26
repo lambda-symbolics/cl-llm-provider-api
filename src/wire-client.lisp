@@ -179,6 +179,12 @@ object, in the top-level message or in the detail field."
       (not (null (member status *provider-retryable-http-statuses* :test #'=)))
       (non-empty-string-p (response-header headers "retry-after"))))
 
+(defun provider--retry-after-seconds (headers)
+  "Return the number of seconds in the Retry-After header of HEADERS, or NIL if there is none."
+  (let ((value (response-header headers "retry-after")))
+    (when (and (non-empty-string-p value) (every #'digit-char-p value))
+      (parse-integer value))))
+
 (defun provider--signal-http-status-failure (provider status &key headers raw-body)
   "Signal the typed failure represented by HTTP STATUS, HEADERS, and RAW-BODY."
   (let ((body (provider--error-body-text raw-body)))
@@ -197,7 +203,8 @@ object, in the top-level message or in the detail field."
                 (and (non-empty-string-p body) (nth-value 1 (provider--error-body-fields body))))
          :request-id
          (provider--response-request-id headers) :response
-         (provider--error-body-snapshot body))))
+         (provider--error-body-snapshot body)
+         :retry-after (provider--retry-after-seconds headers))))
   nil)
 
 (defun normalize-response-item (item)

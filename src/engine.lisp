@@ -28,7 +28,10 @@
                 :documentation "The failed response identifier, if supplied.")
    (response :initarg :response :initform nil :reader provider-error-response
              :type          (or null string)
-             :documentation "A bounded provider response safe for display."))
+             :documentation "A bounded provider response safe for display.")
+   (retry-after :initarg :retry-after :initform nil :reader provider-error-retry-after
+                :type          (or null (integer 0))
+                :documentation "The seconds to wait that the Retry-After header contains, or NIL."))
   (:documentation "A model-provider request failed."))
 
 (define-condition provider-retryable-error (provider-error)
