@@ -61,6 +61,17 @@
                (json-object "code" "invalid_request_error" "message"
                 "invalid request")))
             provider-error)
+           ("generation failure" ,(finish-source "error") provider-error)
+           ("permanent native error"
+            ,(test-sse-event-string
+              (json-object "object" "error" "message" "invalid effort" "code" "3051"
+                           "raw_status_code" 400))
+            provider-error)
+           ("transient native error"
+            ,(test-sse-event-string
+              (json-object "object" "error" "message" "no capacity" "code" "3505"
+                           "raw_status_code" 503))
+            provider-retryable-error)
            ("transient structured error"
             ,(test-sse-event-string
               (json-object "error"
@@ -83,9 +94,14 @@
           (when (typep outcome 'response-stream-error)
             (test-assert (typep outcome 'provider-retryable-error)
              "unterminated Chat streams remain retryable"))
-          (when (string= name "permanent structured error")
-            (test-assert (not (typep outcome 'provider-retryable-error))
-             "permanent Chat stream errors do not retry"))))))
+          (when (member name '("permanent structured error" "permanent native error" "generation failure")
+                        :test #'string=)
+            (test-assert (not (typep outcome '(or provider-retryable-error provider-protocol-error)))
+             "permanent Chat stream errors do not retry"))
+          (when (string= name "permanent native error")
+            (test-assert (and (equal (provider-error-code outcome) "3051")
+                              (eql (provider-error-status outcome) 400))
+             "a native stream error retains the code and the status"))))))
   nil)
 
 (defun openai-compatible-provider-tests--sse-framing (provider)

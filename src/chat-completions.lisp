@@ -555,6 +555,9 @@ the registry's unique-name dispatch."
                                                 '("stop" "tool_calls" "function_call")
                                                 :test #'string=)
                                         (setf finish-reason finish))
+                                       ((string= finish "error")
+                                        (provider--signal-generation-failure
+                                         headers :response-id response-id))
                                        (t
                                         (provider--signal-invalid-terminal-reason
                                          finish headers :response-id

@@ -86,23 +86,60 @@ credential are shared unmodified with VALUE."
              (response-header headers "request-id"))))
     (and (non-empty-string-p request-id) request-id)))
 
+(defun provider--validation-detail (detail)
+  "Return DETAIL as text, or NIL if DETAIL does not contain an explanation.
+
+DETAIL is a string or an array of validation errors. A validation error has a
+location and a message."
+  (cond ((non-empty-string-p detail)
+         detail)
+        ((vectorp detail)
+         (let ((lines
+                (loop for entry across detail
+                      for message = (and (json-object-p entry) (json-get entry "msg"))
+                      for location = (and (json-object-p entry) (json-get entry "loc"))
+                      when (non-empty-string-p message)
+                        collect (format nil "~@[~A: ~]~A"
+                                        (if (and (vectorp location) (not (stringp location)))
+                                            (format nil "~{~A~^.~}" (coerce location 'list))
+                                            location)
+                                        message))))
+           (and lines (format nil "~{~A~^~%~}" lines))))
+        (t
+         nil)))
+
+(defun provider--error-body-fields (body)
+  "Return the explanation and the top-level error code in the JSON error BODY.
+
+A value is NIL if BODY does not contain it. The explanation is in the error
+object, in the top-level message or in the detail field."
+  (let ((decoded (handler-case (json-decode body) (error () nil))))
+    (if (json-object-p decoded)
+        (let* ((error-value (json-get decoded "error"))
+               (message     (json-get decoded "message"))
+               (code        (json-get decoded "code"))
+               (text        (find-if #'non-empty-string-p
+                                     (list (and (json-object-p error-value) (json-get error-value "message"))
+                                           error-value
+                                           message))))
+          (values (or text
+                      (provider--validation-detail
+                       (json-get (if (json-object-p message) message decoded) "detail")))
+                  (and code (princ-to-string code))))
+        (values nil nil))))
+
 (defun provider--error-body-detail (body)
-  "Return the human-readable explanation carried by an error BODY, if any."
+  "Return the human-readable explanation in the error BODY, followed by the error code if there is one."
   (when (non-empty-string-p body)
-    (let ((message
-           (handler-case
-            (let ((decoded (json-decode body)))
-              (when (json-object-p decoded)
-                (let ((error-value (json-get decoded "error")))
-                  (or
-                   (and (json-object-p error-value)
-                        (let ((text (json-get error-value "message")))
-                          (and (non-empty-string-p text) text)))
-                   (and (non-empty-string-p error-value) error-value)
-                   (let ((detail (json-get decoded "detail")))
-                     (and (non-empty-string-p detail) detail))))))
-            (error nil nil))))
-      (let ((detail (or message (unless *provider-active-credential-values* body))))
+    (multiple-value-bind (message code) (provider--error-body-fields body)
+      (let ((detail (cond ((and message code)
+                           (format nil "~A (code ~A)" message code))
+                          (message
+                           message)
+                          (*provider-active-credential-values*
+                           nil)
+                          (t
+                           body))))
         (when detail
           (bounded-string (provider--sanitize-wire-string detail)
                           :limit *provider-error-detail-limit*))))))
@@ -155,7 +192,10 @@ credential are shared unmodified with VALUE."
          (if (provider-retryable-status-p provider status headers)
              'provider-retryable-error
              'provider-error)
-         :message (provider--http-error-message status body) :status status :request-id
+         :message (provider--http-error-message status body) :status status
+         :code (provider--condition-string
+                (and (non-empty-string-p body) (nth-value 1 (provider--error-body-fields body))))
+         :request-id
          (provider--response-request-id headers) :response
          (provider--error-body-snapshot body))))
   nil)
@@ -278,7 +318,8 @@ abandon the looping stream; the default reaction ignores the report."))
            response-error)
           ((json-object-p event-error)
            event-error)
-          ((equal (json-get event "type") "error")
+          ((or (equal (json-get event "type") "error")
+               (equal (json-get event "object") "error"))
            event)
           (t
            nil))))
@@ -391,6 +432,14 @@ abandon the looping stream; the default reaction ignores the report."))
      headers :code "invalid_finish_reason" :request-id request-id :response-id
      response-id :response response)))
 
+(defun provider--signal-generation-failure (headers &key response-id)
+  "Signal that the provider ended a response because of an error during the generation."
+  (error 'provider-error
+         :message     "The provider ended the response because of an error during the generation."
+         :code        "generation_error"
+         :request-id  (provider--condition-string (provider--response-request-id headers))
+         :response-id (provider--condition-string response-id)))
+
 (defun provider--event-incomplete-reason (event)
   "Return EVENT's response.incomplete reason when it is a non-empty string."
   (let* ((response (json-get event "response"))
@@ -423,7 +472,8 @@ abandon the looping stream; the default reaction ignores the report."))
   (let* ((error-object (provider--event-error-object event))
          (code         (provider--condition-string (provider--event-error-code error-object)))
          (status-value (and error-object (json-get error-object "code")))
-         (status       (and (integerp status-value) status-value))
+         (raw-status   (and error-object (json-get error-object "raw_status_code")))
+         (status       (find-if #'integerp (list status-value raw-status)))
          (detail
           (provider--condition-string
            (and error-object (json-get error-object "message"))))
@@ -433,7 +483,8 @@ abandon the looping stream; the default reaction ignores the report."))
                       (bounded-string detail :limit 1000))
               (format nil "The provider ended with ~A." type)))
          (condition-type
-          (if (provider--retryable-event-error-code-p code)
+          (if (or (provider--retryable-event-error-code-p code)
+                  (member raw-status (cons 429 *provider-retryable-http-statuses*)))
               'provider-retryable-error
               'provider-error)))
     (error condition-type :message message :status status :code code :request-id

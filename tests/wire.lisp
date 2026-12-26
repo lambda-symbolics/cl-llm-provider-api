@@ -384,6 +384,34 @@
      "terminal failures retain their structured error code"))
   nil)
 
+(defun test-provider-http-error-bodies ()
+  "Test that failed requests retain the explanation and the error code from the response body."
+  (flet ((validation-error (&rest location)
+           "Return an array with one validation error for LOCATION."
+           (json-array (json-object "loc" (coerce location 'vector) "msg" "invalid value"))))
+    (loop for (body detail code)
+            in (list (list (json-object "error" (json-object "message" "nested" "code" "ignored")) "nested" nil)
+                     (list (json-object "error" "plain") "plain" nil)
+                     (list (json-object "object" "error" "message" "top-level" "code" "3051")
+                           "top-level (code 3051)" "3051")
+                     (list (json-object "message" "top-level" "code" 3051) "top-level (code 3051)" "3051")
+                     (list (json-object "detail" "simple") "simple" nil)
+                     (list (json-object "detail" (validation-error "body" "messages" 0))
+                           "body.messages.0: invalid value" nil)
+                     (list (json-object "object" "error" "code" nil
+                                        "message" (json-object "detail" (validation-error "body")))
+                           "body: invalid value" nil))
+          for condition = (handler-case
+                              (provider--signal-http-status-failure
+                               (make-instance 'model-provider) 400 :raw-body (json-encode body))
+                            (provider-error (condition) condition))
+          do (test-assert (equal (provider--error-body-detail (json-encode body)) detail)
+                          "the explanation in the error body is retained")
+             (test-assert (and (equal (provider-error-code condition) code)
+                               (eql (provider-error-status condition) 400))
+                          "the condition contains the top-level error code")))
+  nil)
+
 (defun run-wire-tests ()
   "Run concrete wire fixtures."
   (let ((*wire-test-checks* 0))
@@ -393,6 +421,7 @@
     (test-provider-stream-decoding)
     (test-provider-stream-failures)
     (test-provider-stream-error-classification)
+    (test-provider-http-error-bodies)
     (format t "~D wire checks passed.~%" *wire-test-checks*)))
 
 (defun test-wire-json-compatibility ()
