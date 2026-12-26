@@ -2,8 +2,6 @@
 
 (deftype json-object () 'hash-table)
 
-(deftype non-empty-string () '(and string (satisfies non-empty-string-p)))
-
 (defun non-empty-string-p (value)
   "Return true for a nonempty string."
   (and (stringp value) (plusp (length value))))
