@@ -514,9 +514,74 @@
                      "the UTF-8 limit includes nested fields, multibyte text and array punctuation"))))
   nil)
 
+(defun test-compatible-responses ()
+  "Test compatible Responses requests, streamed tool calls, replay and failures."
+  (let* ((provider   (make-instance 'openai-compatible-responses-provider))
+         (name       (provider-wire-tool-name provider "mcp__demo" "run-name"))
+         (schema     (json-object "oneOf"
+                                  (vector (json-object "type" "object" "properties"
+                                                       (json-object "path" (json-object "type" "string"))))))
+         (tool       (json-object "name" "run-name" "description" "Run" "parameters" schema))
+         (namespaces (vector (json-object "type" "namespace" "name" "mcp__demo"
+                                         "tools" (vector tool))))
+         (history    (json-object "type" "function_call" "call_id" "call-1"
+                                  "namespace" "mcp__demo" "name" "run-name" "arguments" "{}"))
+         (projection (make-instance 'wire-request :model "model" :items (list history)))
+         (request    (provider-request-object provider projection namespaces))
+         (wire-tool  (aref (json-get request "tools") 0))
+         (wire-input (aref (json-get request "input") 0)))
+    (test-assert (eq (provider-wire-protocol provider) :responses-api)
+                 "compatible Responses uses the Responses protocol")
+    (test-assert (and (equal (json-get wire-tool "name") name)
+                      (equal (json-get wire-input "name") name)
+                      (not (nth-value 1 (gethash "namespace" wire-input))))
+                 "declarations and history use the same compatible function name")
+    (test-assert (and (equal (json-get (json-get wire-tool "parameters") "type") "object")
+                      (json-get (json-get (json-get wire-tool "parameters") "properties") "path")
+                      (json-get schema "oneOf"))
+                 "the compatible schema is projected without mutating the original")
+    (let* ((events nil)
+           (source (concatenate
+                    'string
+                    (test-sse-event-string
+                     (json-object "type" "response.output_text.delta" "delta" "hello"))
+                    (test-sse-event-string
+                     (json-object "type" "response.output_item.done" "item"
+                                  (json-object "type" "function_call" "call_id" "call-1"
+                                               "name" name "arguments" "{}")))
+                    (test-sse-event-string
+                     (json-object "type" "response.completed" "response"
+                                  (json-object "id" "response-1" "usage"
+                                               (json-object "input_tokens" 7))))))
+           (result (provider-consume-stream provider (make-string-input-stream source)
+                                            (lambda (event) (push event events))))
+           (call   (first (provider-result-tool-calls result)))
+           (replay (provider-wire-input-item provider call)))
+      (test-assert (and (equal (json-get call "namespace") "mcp__demo")
+                        (equal (json-get call "name") "run-name")
+                        (equal (json-get replay "name") name))
+                   "streamed tool calls restore and replay their names")
+      (test-assert (and (equal (provider-result-response-id result) "response-1")
+                        (= (json-get (provider-result-usage result) "input_tokens") 7)
+                        (some (lambda (event) (typep event 'assistant-delta-event)) events)
+                        (some (lambda (event) (typep event 'provider-completed-event)) events))
+                   "Responses text, terminal event and usage are preserved"))
+    (let* ((source  (test-sse-event-string
+                     (json-object "type" "response.failed" "response"
+                                  (json-object "error" (json-object "message" "failure")))))
+           (failure (handler-case
+                        (progn (provider-consume-stream provider (make-string-input-stream source)
+                                                        #'identity)
+                               nil)
+                      (provider-error (condition) condition))))
+      (test-assert (typep failure 'provider-error)
+                   "a failed Responses stream signals a provider error")))
+  nil)
+
 (defun run-chat-tests ()
   "Run Chat Completions encoding and streamed terminal fixtures."
   (test-chat-tool-name-recovery)
+  (test-compatible-responses)
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
   (test-chat-tool-delta-indexes)

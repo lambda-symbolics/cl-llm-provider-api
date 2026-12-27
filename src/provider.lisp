@@ -305,6 +305,10 @@ HEADERS are the response headers, used to identify the request in failures."))
   ()
   (:documentation "A provider using the streaming Responses API wire protocol."))
 
+(defclass openai-compatible-responses-provider (responses-api-provider)
+  ()
+  (:documentation "A Responses provider using OpenAI-compatible function names and schemas."))
+
 (defclass chat-completions-provider (subscription-provider)
   ()
   (:documentation

@@ -59,7 +59,7 @@
      (:file "wire-items") (:file "usage") (:file "response-metadata")
      (:file "wire-client") (:file "responses") (:file "tool-search")
      (:file "tool-helpers") (:file "tool-arguments") (:file "chat-policy") (:file "chat-completions")
-     (:file "request") (:file "anthropic") (:file "kimi-code") (:file "gemini") (:file "copilot")
+     (:file "openai-compatible-responses") (:file "request") (:file "anthropic") (:file "kimi-code") (:file "gemini") (:file "copilot")
      (:file "gemini-code-assist-setup")
      (:file "google-cloud-auth") (:file "vertex")
       (:file "ollama") (:file "ollama-models") (:file "ollama-chat")))))

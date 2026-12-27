@@ -301,6 +301,7 @@
            #:reasoning-delta-event
            #:reasoning-delta-event-text
            #:responses-api-provider
+           #:openai-compatible-responses-provider
            #:rlm-budget
            #:rlm-budget-acquire-request
            #:rlm-budget-create

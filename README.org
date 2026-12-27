@@ -634,6 +634,15 @@ the context window from whichever of the common field names a catalog uses.
   (llm-provider-api:provider-registry-model registry "example-large"))
 #+end_src
 
+* OpenAI-compatible Responses
+
+Load =cl-llm-provider-api/wire= and instantiate or subclass
+=OPENAI-COMPATIBLE-RESPONSES-PROVIDER= for Responses endpoints that accept
+OpenAI function names and schemas. The provider uses the shared Responses
+request and stream protocols. It flattens namespaced function names into a
+reversible grammar-safe form and restores them on completed tool calls.
+Applications supply credentials, endpoints, transport, and conversation state.
+
 * Dependencies
 
 - Babel
