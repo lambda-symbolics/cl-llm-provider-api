@@ -36,6 +36,7 @@
       (:file "context-byte-accounting-tests")
       (:file "contract-tests") (:file "tool-helpers") (:file "chat") (:file "anthropic")
       (:file "kimi-code-tests")
+      (:file "ollama-tests")
       (:file "registry-tests") (:file "retry-tests")
       (:file "tool-search-tests") (:file "copilot-tests") (:file "gemini-tests")
       (:file "gemini-code-assist-setup-tests")
@@ -60,7 +61,8 @@
      (:file "tool-helpers") (:file "tool-arguments") (:file "chat-policy") (:file "chat-completions")
      (:file "request") (:file "anthropic") (:file "kimi-code") (:file "gemini") (:file "copilot")
      (:file "gemini-code-assist-setup")
-     (:file "google-cloud-auth") (:file "vertex")))))
+     (:file "google-cloud-auth") (:file "vertex")
+      (:file "ollama") (:file "ollama-models") (:file "ollama-chat")))))
 
 (asdf/parse-defsystem:defsystem #:cl-llm-provider-api/registry
   :description

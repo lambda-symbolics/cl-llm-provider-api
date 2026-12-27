@@ -182,6 +182,23 @@
            #:assistant-delta-event
            #:assistant-delta-event-text
            #:call-with-bounded-retries
+           #:ollama-cloud-provider
+           #:ollama-base-url
+           #:ollama-http-function
+           #:ollama-request-headers
+           #:ollama-http-request
+           #:ollama-open-response-stream
+           #:ollama-list-models
+           #:ollama-show-model
+           #:ollama-decode-models
+           #:ollama-decode-model-detail
+           #:ollama-model-spec
+           #:ollama-web-search
+           #:ollama-web-fetch
+           #:ollama-account-usage
+           #:ollama-account-balance
+           #:provider-model-thinking-values
+           #:provider-model-capabilities
            #:chat-completions-provider
            #:model-provider
            #:model-provider-registration

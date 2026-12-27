@@ -74,6 +74,79 @@ Diagnostics contain codes, field/index paths, names, suggestions and requirement
 groups, never argument values. Applications retain dispatch, authorization,
 telemetry and domain-specific checks such as file paths and session ownership.
 
+* Hosted Ollama Cloud
+
+Load =cl-llm-provider-api/wire= for =OLLAMA-CLOUD-PROVIDER= and its native
+JSON/NDJSON protocol =:OLLAMA-CLOUD=. Load =cl-llm-provider-api/dexador= for the
+default HTTP transport. The base URL is =https://ollama.com/api=, not localhost.
+Clients hold no credentials. Supply =:api-key= to each operation.
+
+#+begin_src lisp
+(defparameter *ollama*
+  (make-instance 'cl-llm-provider-api:ollama-cloud-provider))
+(cl-llm-provider-api:ollama-list-models *ollama* :api-key api-key)
+(cl-llm-provider-api:ollama-show-model *ollama* "model-id" :api-key api-key)
+(cl-llm-provider-api:ollama-web-search *ollama* "query" :api-key api-key :max-results 3)
+(cl-llm-provider-api:ollama-web-fetch *ollama* "https://example.org/" :api-key api-key)
+(cl-llm-provider-api:ollama-account-usage *ollama* :api-key api-key :range "7d"
+                                            :scope "self" :group-by "model")
+(cl-llm-provider-api:ollama-account-balance *ollama* :api-key api-key)
+#+end_src
+
+JSON operations return the native string-keyed hash table and HTTP headers as
+two values. Missing account fields are unknown. Dollar credits, purchased
+credits and legacy session/weekly percentages retain their native units and
+shape. No polling, automatic retry or extra deadline is applied. Usage accepts
+ranges =24h=, =7d= and =30d=, scopes =self= and =team=, and optional =group-by=
+=model=. Account endpoints each allow ten requests per minute per user. Usage
+can lag. HTTP 401 signals =PROVIDER-UNAUTHORIZED=, 429 and transient service
+failures signal =PROVIDER-RETRYABLE-ERROR=. Other failures retain their HTTP
+status in =PROVIDER-ERROR=. =PROVIDER-ERROR-RETRY-AFTER= preserves integer seconds.
+Request-scoped credentials are redacted from errors and detached JSON/headers.
+
+Search accepts 1 through 10 results, default 3. Fetch is a distinct endpoint and
+returns title, content and links, including explicit null links. Public =/tags=
+may be called without a key. Public catalog access does not validate credentials.
+
+=OLLAMA-DECODE-MODELS= accepts a =/tags= JSON string or decoded object and returns
+model plists. =OLLAMA-DECODE-MODEL-DETAIL= accepts a =/show= body and returns optional
+=:context-window=, =:capabilities=, =:thinking-values= and =:reasoning-efforts=.
+=OLLAMA-MODEL-SPEC= takes a model identifier and its =/show= body, adding =:name=.
+Capability absence does not imply lack of support. No context or thinking modes
+are guessed from a model name. Registry models preserve the optional metadata
+through =PROVIDER-MODEL-CAPABILITIES= and =PROVIDER-MODEL-THINKING-VALUES= and cache
+round trips. Thinking values are dotted pairs =(choice . wire)=. Native booleans
+are =:on= and =:off=, named modes retain exact strings. Choice labels reserve
+=default= and disambiguate collisions. Leave =:think= absent for the server default.
+
+Use the existing =PROVIDER-WIRE-TOOLS=, =WIRE-REQUEST= and
+=PROVIDER-REQUEST-OBJECT= for chat. The request method accepts flattened tools,
+=:think= (boolean, =:json-false= or exact named string), =:maximum-output-tokens=
+and =:tool-choice :auto/:none=. Cloud structured outputs and forced tool choice
+are rejected. Portable text, thinking, parallel tool calls and every tool reply
+are replayed in order. Unsupported transcript modalities fail explicitly.
+
+=OLLAMA-OPEN-RESPONSE-STREAM= takes a client and native request plus =:api-key=,
+returning stream, HTTP status and headers. Consume through
+=PROVIDER-EXECUTE-REQUEST= with =:secrets (list api-key)= and close on every exit.
+The consumer reads native NDJSON, rejects malformed objects and in-band errors,
+and requires explicit =done:true= with a valid terminal reason. Partial EOF never
+produces a completed event. Native prompt/evaluation counters become portable
+input/output tokens, with absent counters unknown. The host owns tool execution,
+continuation and bounded retry policy.
+
+For offline tests or an alternate transport, pass =:http-function= to the client.
+It accepts =(url &key method headers content want-stream)= and returns body,
+status and headers. Content is an encoded JSON string or NIL. Return a character
+stream for chat and a JSON string for other operations. The default transport
+does not follow redirects, so bearer credentials do not cross redirect origins.
+
+References: [[https://docs.ollama.com/api/chat][chat]],
+[[https://docs.ollama.com/api-reference/show-model-details][model details]],
+[[https://docs.ollama.com/api/web-search][web search]],
+[[https://docs.ollama.com/api/web-fetch][web fetch]],
+[[https://docs.ollama.com/api/cloud-usage][usage]], [[https://docs.ollama.com/api/balance][balance]].
+
 * Google Vertex AI
 
 Use =VERTEX-GEMINI-PROVIDER= for Gemini and =VERTEX-ANTHROPIC-PROVIDER=

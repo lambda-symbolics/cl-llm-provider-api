@@ -54,7 +54,11 @@ Hosts may name a subclass carrying their own condition protocol.")
     :initarg       :reasoning-efforts
     :reader        provider-model-reasoning-efforts
     :type          list
-    :documentation "The reasoning effort names offered for this model."))
+    :documentation "The reasoning effort names offered for this model.")
+   (thinking-values :initarg :thinking-values :initform nil :reader provider-model-thinking-values
+                    :type list :documentation "Portable (choice . wire) pairs, :ON/:OFF or exact named strings; NIL is unknown.")
+   (capabilities :initarg :capabilities :initform nil :reader provider-model-capabilities
+                 :type list :documentation "Explicitly advertised capability strings, or NIL when unknown."))
   (:documentation "Metadata describing one model exposed by a registered provider."))
 
 (defmethod initialize-instance :after
@@ -279,6 +283,15 @@ called with the registry whenever the effective models may have changed."
                  :cache-write-function      cache-write-function
                  :change-function           change-function))
 
+(defun registry--thinking-values-p (values)
+  "Return true for finite portable distinct thinking choice/wire pairs."
+  (and (listp values) (list-length values)
+       (every (lambda (pair)
+                (and (consp pair) (stringp (first pair)) (plusp (length (first pair)))
+                     (or (member (rest pair) '(:on :off))
+                         (and (stringp (rest pair)) (plusp (length (rest pair))))))) values)
+       (= (length values) (length (remove-duplicates values :key #'first :test #'equal)))))
+
 (defun provider-model-create (registry spec)
   "Normalize model SPEC into metadata using REGISTRY's defaults.
 
@@ -312,6 +325,11 @@ omitted :CONTEXT-WINDOW takes the default and does not count as specified."
              (registry--fail "Provider model ~A needs a positive :output-limit." name))
            (unless (registry--reasoning-efforts-p reasoning-efforts)
              (registry--fail "Provider model ~A has invalid :reasoning-efforts." name))
+           (unless (registry--thinking-values-p (getf spec :thinking-values))
+             (registry--fail "Provider model ~A has invalid thinking choices." name))
+           (unless (and (listp (getf spec :capabilities))
+                        (every #'stringp (getf spec :capabilities)))
+             (registry--fail "Provider model ~A has invalid capabilities." name))
            (make-instance 'provider-model
                           :name                       name
                           :description                (or (getf spec :description) "")
@@ -320,7 +338,9 @@ omitted :CONTEXT-WINDOW takes the default and does not count as specified."
                                                           (provider-registry-default-context-window registry))
                           :context-window-specified-p specified-p
                           :output-limit               output-limit
-                          :reasoning-efforts          (copy-list reasoning-efforts))))))))
+                         :reasoning-efforts           (copy-list reasoning-efforts)
+                         :thinking-values             (copy-tree (getf spec :thinking-values))
+                         :capabilities                (copy-list (getf spec :capabilities)))))))))
 
 
 ;;;; -- Registration --
@@ -617,15 +637,19 @@ discovered context window or output limit only if it declares none."
     (dolist (model discovered)
       (setf (gethash (provider-model-name model) by-name) model))
     (dolist (declared declared-models)
-      (let* ((match    (gethash (provider-model-name declared) by-name))
-             (window-p (and match
-                            (not (provider-model-context-window-specified-p declared))
-                            (provider-model-context-window-specified-p match)))
-             (limit-p  (and match
-                            (null (provider-model-output-limit declared))
-                            (provider-model-output-limit match))))
+      (let* ((match          (gethash (provider-model-name declared) by-name))
+             (window-p       (and match
+                                  (not (provider-model-context-window-specified-p declared))
+                                  (provider-model-context-window-specified-p match)))
+             (limit-p        (and match
+                                  (null (provider-model-output-limit declared))
+                                  (provider-model-output-limit match)))
+             (thinking-p     (and match (null (provider-model-thinking-values declared))
+                                  (provider-model-thinking-values match)))
+             (capabilities-p (and match (null (provider-model-capabilities declared))
+                                  (provider-model-capabilities match))))
         (setf (gethash (provider-model-name declared) seen) t)
-        (push (if (or window-p limit-p)
+        (push (if (or window-p limit-p thinking-p capabilities-p)
                   (make-instance 'provider-model
                                  :name                       (provider-model-name declared)
                                  :description                (provider-model-description declared)
@@ -636,7 +660,11 @@ discovered context window or output limit only if it declares none."
                                  :output-limit               (provider-model-output-limit
                                                               (if limit-p match declared))
                                  :reasoning-efforts
-                                 (copy-list (provider-model-reasoning-efforts declared)))
+                                 (copy-list (provider-model-reasoning-efforts declared))
+                                 :thinking-values            (copy-tree (provider-model-thinking-values
+                                                                         (if thinking-p match declared)))
+                                 :capabilities               (copy-list (provider-model-capabilities
+                                                                         (if capabilities-p match declared))))
                   declared)
               merged)))
     (dolist (model discovered)
@@ -724,7 +752,9 @@ discovered context window or output limit only if it declares none."
             (list :context-window (provider-model-context-window model)))
           (when (provider-model-output-limit model)
             (list :output-limit (provider-model-output-limit model)))
-          (list :reasoning-efforts (copy-list (provider-model-reasoning-efforts model)))))
+          (list :reasoning-efforts (copy-list (provider-model-reasoning-efforts model))
+                :thinking-values   (copy-tree (provider-model-thinking-values model))
+                :capabilities      (copy-list (provider-model-capabilities model)))))
 
 (defun registry--write-cache (registry registration &key context models)
   "Best effort, replace REGISTRATION's cache entry for CONTEXT with MODELS."

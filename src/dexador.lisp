@@ -152,3 +152,16 @@ Install it as *SSE-READ-LINE-FUNCTION*."
    (vertex-request-url provider (json-get request "model"))
    (json-encode (vertex-request-body provider request))
    :headers (vertex-request-headers provider credentials)))
+
+
+;;;; -- Hosted Ollama Transport --
+
+(defmethod ollama-http-request (url &key method headers content want-stream)
+  "Request native Ollama JSON or NDJSON without redirects or additional deadlines."
+  (handler-case
+      (dexador:request url :method method :headers headers :content content
+                          :want-stream want-stream :force-string t :max-redirects 0)
+    (dexador.error:http-request-failed (condition)
+      (values (dexador.error:response-body condition)
+              (dexador.error:response-status condition)
+              (dexador.error:response-headers condition)))))
