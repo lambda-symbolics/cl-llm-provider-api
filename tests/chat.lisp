@@ -514,6 +514,53 @@
                      "the UTF-8 limit includes nested fields, multibyte text and array punctuation"))))
   nil)
 
+(defun test-compatible-responses-name-roundtrip ()
+  "Test emitted names, streamed dispatch and history replay across escape boundaries."
+  (let ((provider (make-instance 'openai-compatible-responses-provider)))
+    (dolist (case '(("fs" "read_x000041.")
+                    ("m_x000041." "read")
+                    ("fs" "read_x000041_x000042.")
+                    ("fs" "read_x000041_")
+                    ("fs" "read_x000041")
+                    ("fs" "read_x000041z")
+                    ("fs" "read_x000041λ")))
+      (destructuring-bind (namespace name) case
+        (let* ((wire       (provider-wire-tool-name provider namespace name))
+               (tool       (json-object "name" name "parameters" (json-object "type" "object")))
+               (namespaces (vector (json-object "type" "namespace" "name" namespace
+                                               "tools" (vector tool))))
+               (history    (json-object "type" "function_call" "call_id" "call-1"
+                                        "namespace" namespace "name" name "arguments" "{}"))
+               (request    (provider-request-object
+                            provider (make-instance 'wire-request :model "model" :items (list history))
+                            namespaces))
+               (declared   (json-get (aref (json-get request "tools") 0) "name"))
+               (source     (concatenate
+                            'string
+                            (test-sse-event-string
+                             (json-object "type" "response.output_item.done" "item"
+                                          (json-object "type" "function_call" "call_id" "call-1"
+                                                       "name" declared "arguments" "{}")))
+                            (test-sse-event-string
+                             (json-object "type" "response.completed" "response"
+                                          (json-object "id" "response-1")))))
+               (result     (provider-consume-stream provider (make-string-input-stream source) #'identity))
+               (call       (first (provider-result-tool-calls result)))
+               (replay     (provider-wire-input-item provider call)))
+          (test-assert (and (equal declared wire)
+                            (equal (json-get (aref (json-get request "input") 0) "name") wire))
+                       "the declaration and prior history use the same compatible name")
+          (test-assert (and (equal (json-get call "namespace") namespace)
+                            (equal (json-get call "name") name)
+                            (equal (json-get replay "name") declared))
+                       "the streamed dispatch identity and replay round-trip"))))
+    (let ((name (concatenate 'string (make-string 32 :initial-element #\a) "_x000041.")))
+      (test-assert (handler-case
+                       (progn (provider-wire-tool-name provider "ns" name) nil)
+                     (configuration-error () t))
+                   "corrected names exceeding the wire limit are rejected")))
+  nil)
+
 (defun test-compatible-responses ()
   "Test compatible Responses requests, streamed tool calls, replay and failures."
   (let* ((provider   (make-instance 'openai-compatible-responses-provider))
@@ -581,6 +628,7 @@
 (defun run-chat-tests ()
   "Run Chat Completions encoding and streamed terminal fixtures."
   (test-chat-tool-name-recovery)
+  (test-compatible-responses-name-roundtrip)
   (test-compatible-responses)
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
