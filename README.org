@@ -130,8 +130,10 @@ are replayed in order. Unsupported transcript modalities fail explicitly.
 returning stream, HTTP status and headers. Consume through
 =PROVIDER-EXECUTE-REQUEST= with =:secrets (list api-key)= and close on every exit.
 The consumer reads native NDJSON, rejects malformed objects and in-band errors,
-and requires explicit =done:true= with a valid terminal reason. Partial EOF never
-produces a completed event. Native prompt/evaluation counters become portable
+and requires explicit =done:true=. The finish reason can be absent. An unrecognized
+string reason is preserved in response metadata. A =length= reason signals a
+retryable truncation. Without an explicit =stop= or tool call, the turn completion
+is unspecified. Native prompt/evaluation counters become portable
 input/output tokens, with absent counters unknown. The host owns tool execution,
 continuation and bounded retry policy.
 

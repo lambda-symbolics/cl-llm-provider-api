@@ -196,10 +196,11 @@
 
 (defmethod provider-consume-stream ((provider ollama-cloud-provider) stream event-callback &key headers)
   "Consume native NDJSON, requiring done:true and rejecting errors after HTTP 200."
-  (let ((text (make-string-output-stream)) (thinking (make-string-output-stream))
+  (let ((event-callback (or event-callback (constantly nil)))
+        (text (make-string-output-stream)) (thinking (make-string-output-stream))
         (calls nil) (indexed (make-hash-table)) (usage nil)
         (metadata (make-instance 'provider-response-metadata)) (finish nil)
-        (identifier (symbol-name (gensym "OLLAMA-CALL-"))))
+        (identifier     (symbol-name (gensym "OLLAMA-CALL-"))))
     (loop
       for event = (ollama--read-event stream headers)
       do (when (nth-value 1 (gethash "error" event))
@@ -245,11 +246,13 @@
            (unless (member done '(t :json-false))
              (provider--signal-stream-protocol-failure headers "Ollama event lacks a boolean done field."))
            (when (eq done t)
-             (setf finish (json-get event "done_reason"))
-             (unless (member finish '("stop" "tool_calls" "length") :test #'equal)
-               (provider--signal-invalid-terminal-reason finish headers))
-             (return))))
-    (when (equal finish "length") (provider--signal-incomplete-terminal finish headers))
+              (multiple-value-bind (reason present-p) (gethash "done_reason" event)
+                (when (and present-p (not (stringp reason)))
+                  (provider--signal-invalid-terminal-reason reason headers))
+                (setf finish reason))
+              (return))))
+    (when (equal finish "length")
+      (provider--signal-incomplete-terminal finish headers))
     (let ((items nil) (tool-items nil)
           (reasoning (get-output-stream-string thinking)) (content (get-output-stream-string text)))
       (when (plusp (length reasoning))
@@ -268,7 +271,12 @@
                    (push item tool-items) (push item items))))
       (setf items (nreverse items) tool-items (nreverse tool-items))
       (dolist (item items) (funcall event-callback (make-instance 'provider-item-event :item item)))
-      (let ((turn (if tool-items ':continue ':end)))
+      (let ((turn (cond (tool-items
+                         ':continue)
+                        ((equal finish "stop")
+                         ':end)
+                        (t
+                         ':unspecified))))
         (funcall event-callback (make-instance 'provider-completed-event :usage usage :metadata metadata :turn-completion turn))
         (make-instance 'provider-result :output-items items :tool-calls tool-items :usage usage
                                        :metadata metadata :turn-completion turn)))))

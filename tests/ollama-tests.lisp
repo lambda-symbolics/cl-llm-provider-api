@@ -139,7 +139,7 @@
             do (ollama-test--check (equal wire-name (json-get (aref messages index) "tool_name")) "Tool reply lost tool_name"))
       (ollama-test--check (search "\"think\":false" (json-encode request)) "Explicit false think became null"))
     (dolist (source (list "" "{}" "{\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"done\":false}"
-                          "{\"done\":true" "{\"done\":true,\"done_reason\":\"alien\"}" "{\"done\":true,\"done_reason\":\"length\"}"
+                          "{\"done\":true"
                           "{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"bad\",\"arguments\":\"{}\"}}]},\"done\":false}"))
       (let ((completed nil))
         (ollama-test--failure (lambda () (provider-consume-stream client (make-string-input-stream source)
@@ -162,6 +162,76 @@
     (ollama-test--failure
      (lambda () (provider-request-object client (make-instance 'wire-request :model "model" :options '(:format "json")) #()))
      'configuration-error)))
+
+(defun ollama-test--terminal-reasons ()
+  "Test that native terminal events preserve optional and opaque finish reasons."
+  (let ((client (make-instance 'ollama-cloud-provider)))
+    (dolist (case '(("{\"done\":true}" nil :unspecified)
+                    ("{\"done\":true,\"done_reason\":\"alien\"}" "alien" :unspecified)
+                    ("{\"done\":true,\"done_reason\":\"stop\"}" "stop" :end)
+                    ("{\"done\":true,\"done_reason\":\"tool_calls\"}" "tool_calls" :unspecified)))
+      (destructuring-bind (source reason turn) case
+        (let* ((events nil)
+               (result (provider-consume-stream client (make-string-input-stream source)
+                                                (lambda (event) (push event events)))))
+          (ollama-test--check (find-if (lambda (event) (typep event 'provider-completed-event)) events)
+                              "A terminal event did not complete")
+          (ollama-test--check (equal reason (provider-response-metadata-finish-reason
+                                             (provider-result-metadata result)))
+                              "The optional finish reason changed")
+          (ollama-test--check (eq turn (provider-result-turn-completion result))
+                              "The native turn completion differs"))))
+    (dolist (case '(("{\"done\":true,\"done_reason\":\"length\"}" provider-truncated-response)
+                    ("{\"done\":true,\"done_reason\":null}" provider-protocol-error)
+                    ("{\"done\":true,\"done_reason\":42}" provider-protocol-error)
+                    ("{\"done\":true,\"done_reason\":true}" provider-protocol-error)))
+      (destructuring-bind (source class) case
+        (let ((completed nil))
+          (let ((condition
+                  (ollama-test--failure
+                   (lambda ()
+                     (provider-consume-stream client (make-string-input-stream source)
+                                              (lambda (event)
+                                                (when (typep event 'provider-completed-event)
+                                                  (setf completed t)))))
+                   class)))
+            (when (typep condition 'provider-truncated-response)
+              (ollama-test--check (equal "length" (provider-incomplete-response-reason condition))
+                                  "The truncation reason was lost")))
+          (ollama-test--check (not completed) "An incomplete or malformed stream completed"))))))
+
+(defun ollama-test--without-callback ()
+  "Test that native results include text, thinking, tools and completion without a callback."
+  (let* ((client    (make-instance 'ollama-cloud-provider))
+         (wire-name (provider-wire-tool-name client "ns" "lookup"))
+         (call      (json-object "function" (json-object "name" wire-name "arguments" (json-object "q" "one"))))
+         (result
+           (provider-execute-request
+            client (json-object)
+            :transport (lambda (request)
+                         (declare (ignore request))
+                         (values (ollama-test--stream
+                                  (json-object "model" "model" "message"
+                                               (json-object "role" "assistant" "thinking" "plan"
+                                                            "content" "checking" "tool_calls" (vector call))
+                                               "done" *json-decoded-false*)
+                                  (json-object "done" t "done_reason" "stop" "eval_count" 7))
+                                 200 nil)))))
+    (let ((items (provider-result-output-items result))
+          (tools (provider-result-tool-calls result)))
+      (ollama-test--check (= 3 (length items)) "Output items were lost without a callback")
+      (ollama-test--check (equal "plan" (json-get (first items) "content")) "Thinking was lost without a callback")
+      (ollama-test--check (equal "checking" (json-get (aref (json-get (second items) "content") 0) "text"))
+                          "Text was lost without a callback")
+      (ollama-test--check (= 1 (length tools)) "Tool call was lost without a callback")
+      (ollama-test--check (equal "lookup" (json-get (first tools) "name")) "Tool name was lost without a callback")
+      (ollama-test--check (equal "ns" (json-get (first tools) "namespace")) "Tool namespace was lost without a callback")
+      (ollama-test--check (eq ':continue (provider-result-turn-completion result)) "Tool call did not continue the turn")
+      (ollama-test--check (= 7 (json-get (provider-result-usage result) "output_tokens")) "Usage was lost without a callback")
+      (ollama-test--check (equal "stop" (provider-response-metadata-finish-reason (provider-result-metadata result)))
+                          "Finish metadata was lost without a callback"))
+    (let ((result (provider-consume-stream client (ollama-test--stream (json-object "done" t "done_reason" "stop")) nil)))
+      (ollama-test--check (eq ':end (provider-result-turn-completion result)) "Completion was lost without a callback"))))
 
 (defun ollama-test--transport-failures ()
   "Verify transport exceptions cannot retain keys and cleanup covers failed HTTP streams."
@@ -216,5 +286,7 @@
   (ollama-test--transport-failures)
   (ollama-test--metadata)
   (ollama-test--chat)
+  (ollama-test--terminal-reasons)
+  (ollama-test--without-callback)
   (ollama-test--indexed-calls)
   t)
