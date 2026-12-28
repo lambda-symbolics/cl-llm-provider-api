@@ -276,7 +276,64 @@ STREAMING-BUDGET is the number of retries after the generation started."
            :maximum-streaming-retries 1 :sleep-function #'retry-tests--no-sleep)
         (provider-stream-abandoned () nil))
       (check (equalp (mapcar #'provider-attempt-failed-event-usage (reverse failures)) (list usage nil))
-             "usage after the finish reason belongs to the attempt that reported it"))))
+             "usage after the finish reason belongs to the attempt that reported it")
+      (let* ((error-choices (json-array (json-object "delta" (json-object) "finish_reason" "error")))
+             (early         (chunk "choices" #() "usage" usage))
+             (terminal      (chunk "choices" error-choices))
+             (same-frame    (chunk "choices" error-choices "usage" usage)))
+        (dolist (case (list (list "prior usage" (concatenate 'string early terminal) usage)
+                           (list "same-frame usage" same-frame usage)
+                           (list "prior and same-frame usage" (concatenate 'string early same-frame) usage)
+                           (list "late usage" (concatenate 'string terminal early) nil)
+                           (list "late usage after an observed count"
+                                 (concatenate 'string early terminal
+                                              (chunk "choices" #() "usage" (json-object "total_tokens" 99)))
+                                 usage)
+                           (list "closure after usage" early usage)
+                           (list "closure without usage" "" nil)
+                           (list "structured error with usage"
+                                 (chunk "error" (json-object "code" "invalid_request_error" "message" "bad")
+                                        "usage" usage)
+                                 usage)))
+          (destructuring-bind (name source expected-usage) case
+            (let* ((stream   (make-string-input-stream source))
+                   (attempts 0)
+                   (cleanups 0)
+                   (failures nil)
+                   (metadata nil)
+                   (position nil)
+                   (outcome
+                     (handler-case
+                         (call-with-streaming-retries
+                          (lambda (event-callback)
+                            (cl-llm-provider-api:provider-execute-request
+                             (make-instance 'chat-completions-provider) nil
+                             :transport      (lambda (request)
+                                               (declare (ignore request))
+                                               (incf attempts)
+                                               (values stream 200 nil))
+                             :event-callback event-callback
+                             :cleanup        (lambda (stream)
+                                               (setf position (file-position stream))
+                                               (incf cleanups)
+                                               (close stream))))
+                          (lambda (event)
+                            (typecase event
+                              (provider-attempt-failed-event
+                               (push event failures))
+                              (provider-response-metadata-event
+                               (setf metadata (provider-response-metadata-event-metadata event)))))
+                          :maximum-retries 0 :maximum-streaming-retries 0
+                          :sleep-function #'retry-tests--no-sleep)
+                       (provider-error (condition) condition))))
+              (check (and (typep outcome 'provider-error) (= 1 attempts) (= 1 cleanups)
+                          (= 1 (length failures)) (not (open-stream-p stream)))
+                     "~A fails once and closes the stream" name)
+              (check (and (equalp (provider-attempt-failed-event-usage (first failures)) expected-usage)
+                          (equalp (and metadata (provider-response-metadata-usage metadata)) expected-usage))
+                     "~A exposes the same observed usage in metadata and the failed attempt" name)
+              (when (member name '("late usage" "late usage after an observed count") :test #'string=)
+                (check (< position (length source)) "~A does not drain unread usage frames" name)))))))))
 
 (defun test-credential-refresh ()
   "Exercise one forced refresh after a rejection and the exhausted hook."
