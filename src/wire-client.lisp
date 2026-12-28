@@ -199,8 +199,8 @@ object, in the top-level message or in the detail field."
              'provider-retryable-error
              'provider-error)
          :message (provider--http-error-message status body) :status status
-         :code (provider--condition-string
-                (and (non-empty-string-p body) (nth-value 1 (provider--error-body-fields body))))
+         :code        (provider--condition-string
+                        (and (non-empty-string-p body) (nth-value 1 (provider--error-body-fields body))))
          :request-id
          (provider--response-request-id headers) :response
          (provider--error-body-snapshot body)
