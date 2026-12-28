@@ -796,11 +796,7 @@ can follow the finish reason."
         (dolist (item output-items)
           (funcall event-callback (make-instance 'provider-item-event :item item)))
         (let ((turn-completion
-               (if (or tool-call-p
-                       (member finish-reason '("tool_calls" "function_call") :test
-                               #'string=))
-                   ':continue
-                   ':end)))
+                 (if tool-call-p ':continue ':end)))
           (funcall event-callback
                    (make-instance 'provider-completed-event :response-id response-id
                                   :usage usage :metadata metadata :turn-completion turn-completion))

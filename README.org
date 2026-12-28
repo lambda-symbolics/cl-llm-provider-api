@@ -240,6 +240,12 @@ content chunks. The decoder stores the blocks in the =thinking= field of
 sends the blocks, the text, the references and the tool calls of one response
 back as one assistant message.
 
+Chat Completions returns =:continue= only if there are actual tool calls.
+A =tool_calls= or =function_call= finish reason without calls returns =:end=.
+Usable text is retained as the final answer. Empty output and reasoning-only
+output are returned without a fabricated answer. Applications can inspect
+=PROVIDER-RESULT-OUTPUT-ITEMS= to decide whether to yield or report a failure.
+
 Messages projects root =oneOf=, =allOf=, and =anyOf= tool-schema constraints into
 an =input_schema.description= annotation because Anthropic rejects those keywords
 at the root. Nested composition, properties, and unconditional requirements are

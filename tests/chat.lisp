@@ -7,7 +7,7 @@
    (json-array (json-object "delta" delta "finish_reason" finish-reason))))
 
 (defun openai-compatible-provider-tests--terminal-semantics (provider)
-  "Test Chat Completions terminal and structured-error outcomes by case."
+  "Test that Chat Completions terminal outcomes match the streamed content."
   (labels ((consume (source)
              "Consume SOURCE and return either its result or typed condition."
              (handler-case
@@ -16,13 +16,12 @@
                                        :headers '(("x-request-id" . "chat-terminal-request")))
               (provider-error (condition) condition)))
 
-           (finish-source (reason &key (done-p t))
-             "Return a Chat stream with REASON followed by usage and optional DONE."
+           (finish-source (reason &key (done-p t) (delta (json-object "content" "partial")))
+             "Return a Chat stream with DELTA, REASON, usage and optional DONE."
              (concatenate 'string
                           (test-sse-event-string
                            (openai-compatible-provider-tests--stream-event
-                            (json-object "content" "partial")
-                            "chat-terminal-response"))
+                            delta "chat-terminal-response"))
                           (test-sse-event-string
                            (openai-compatible-provider-tests--stream-event
                             (json-object) "chat-terminal-response" reason))
@@ -37,6 +36,14 @@
     (dolist
         (case
          `(("normal completion" ,(finish-source "stop") provider-result)
+           ("text without tool calls" ,(finish-source "tool_calls") provider-result)
+           ("legacy text without a function call" ,(finish-source "function_call") provider-result)
+           ("empty tool-call finish" ,(finish-source "tool_calls" :delta (json-object)) provider-result)
+           ("reasoning-only tool-call finish"
+            ,(finish-source "tool_calls" :delta (json-object "reasoning_content" "thinking")) provider-result)
+           ("empty stop" ,(finish-source "stop" :delta (json-object)) provider-result)
+           ("reasoning-only stop"
+            ,(finish-source "stop" :delta (json-object "reasoning_content" "thinking")) provider-result)
            ("output truncation" ,(finish-source "length") provider-incomplete-response)
            ("output truncation before a clean EOF" ,(finish-source "length" :done-p nil)
             provider-incomplete-response)
@@ -85,6 +92,22 @@
         (let ((outcome (consume source)))
           (test-assert (typep outcome expected-type)
            (format nil "Chat Completions ~A yields ~A" name expected-type))
+          (when (typep outcome 'provider-result)
+            (test-assert (and (eq (provider-result-turn-completion outcome) ':end)
+                              (null (provider-result-tool-calls outcome)))
+                         "completions without actual tool calls end the turn")
+            (let* ((items (provider-result-output-items outcome))
+                   (item  (first items)))
+              (cond ((member name '("empty tool-call finish" "empty stop") :test #'string=)
+                     (test-assert (null items) "empty completions expose no fabricated output"))
+                    ((member name '("reasoning-only tool-call finish" "reasoning-only stop") :test #'string=)
+                     (test-assert (and (= 1 (length items))
+                                       (equal (json-get item "content") "thinking")
+                                       (equal (json-get item "type") "reasoning_content"))
+                                  "reasoning-only completions expose native reasoning without a visible answer"))
+                    (t
+                     (test-assert (equal (json-get (aref (json-get item "content") 0) "text") "partial")
+                                  "text completions retain the usable answer")))))
           (when (typep outcome 'provider-incomplete-response)
             (test-assert
              (and (string= (provider-incomplete-response-reason outcome) "length")
