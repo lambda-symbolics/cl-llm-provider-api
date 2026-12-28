@@ -469,6 +469,24 @@ one array are two blocks."
   (arguments-character-count 0 :type (integer 0))
   (arguments-object nil :type (option json-object)))
 
+(defun openai-compatible--tool-id-p (value)
+  "Return true if VALUE is a nonempty tool ID rather than the string null sentinel."
+  (and (non-empty-string-p value) (not (string= value "null"))))
+
+(defun openai-compatible--merge-tool-id (previous fragment)
+  "Merge FRAGMENT into PREVIOUS, preserving repeated or cumulative IDs."
+  (cond ((not (openai-compatible--tool-id-p fragment))
+         previous)
+        ((null previous)
+         fragment)
+        ((string= previous fragment)
+         previous)
+        ((and (<= (length previous) (length fragment))
+              (string= previous fragment :end2 (length previous)))
+         fragment)
+        (t
+         (concatenate 'string previous fragment))))
+
 (defun openai-compatible--append-tool-delta (states index delta)
   "Merge one Chat Completions tool DELTA into STATES and return the state at INDEX.
 
@@ -485,7 +503,8 @@ complete object is recorded."
            (arguments
             (or (and (json-object-p function) (json-get function "arguments"))
                 (and (json-object-p delta) (json-get delta "arguments")))))
-      (when (non-empty-string-p id) (setf (openai-compatible-tool-state-id state) id))
+      (setf (openai-compatible-tool-state-id state)
+            (openai-compatible--merge-tool-id (openai-compatible-tool-state-id state) id))
       (when (non-empty-string-p name)
         (write-string name (openai-compatible-tool-state-name-stream state))
         (incf (openai-compatible-tool-state-name-character-count state) (length name)))
@@ -513,7 +532,7 @@ is NIL."
            index)
           ((null last-index)
            (or position 0))
-          ((non-empty-string-p identifier)
+          ((openai-compatible--tool-id-p identifier)
            (or (loop for state being the hash-values of states using (hash-key index)
                      when (equal (openai-compatible-tool-state-id state) identifier)
                        return index)
@@ -562,7 +581,7 @@ an empty object can be sent before the fragments."
          (get-output-stream-string
           (openai-compatible-tool-state-arguments-stream state)))
         (object (openai-compatible-tool-state-arguments-object state)))
-    (unless (and (non-empty-string-p id) (non-empty-string-p name))
+    (unless (and (openai-compatible--tool-id-p id) (non-empty-string-p name))
       (provider--signal-stream-protocol-failure headers
        "The provider returned an incomplete tool call."))
     (json-object "type" "function_call" "call_id" id "name" name "arguments"

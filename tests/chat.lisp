@@ -264,7 +264,7 @@
   nil)
 
 (defun test-chat-tool-delta-indexes ()
-  "Test that tool deltas without an index are assigned to the correct tool calls."
+  "Test that streamed IDs and indexes identify complete tool calls."
   (flet ((tool (id name arguments &optional index)
            "Return a tool delta. ID, NAME and INDEX can be NIL."
            (let ((delta (json-object "function" (json-object "arguments" arguments))))
@@ -291,7 +291,45 @@
                      (list "explicit indexes"
                            (list (list (tool "b" "write" "{" 1)) (list (tool "a" "read" "{}" 0))
                                  (list (tool nil nil "}" 1)))
-                           '(("a" "read" "{}") ("b" "write" "{}"))))
+                           '(("a" "read" "{}") ("b" "write" "{}")))
+                     (list "split identifiers"
+                           (list (list (tool "abc" "read" "{" 0))
+                                 (list (tool "123" nil "}" 0)) (list (tool "456" nil nil 0)))
+                           '(("abc123456" "read" "{}")))
+                     (list "repeated complete identifiers"
+                           (list (list (tool "abc123456" "read" "{" 0))
+                                 (list (tool "abc123456" nil "}" 0)))
+                           '(("abc123456" "read" "{}")))
+                     (list "cumulative identifiers"
+                           (list (list (tool "abc" "read" "{" 0))
+                                 (list (tool "abc123456" nil "}" 0)))
+                           '(("abc123456" "read" "{}")))
+                     (list "string sentinel after an identifier without an index"
+                           (list (list (tool "abc123456" "read" "{"))
+                                 (list (tool "null" nil "}")))
+                           '(("abc123456" "read" "{}")))
+                     (list "JSON null after an identifier"
+                           (list (list (tool "abc123456" "read" "{" 0))
+                                 (list (json-object "id" nil "index" 0 "function"
+                                                    (json-object "arguments" "}"))))
+                           '(("abc123456" "read" "{}")))
+                     (list "string sentinel before an identifier"
+                           (list (list (tool "null" "read" "{" 0))
+                                 (list (tool "abc123456" nil "}" 0)))
+                           '(("abc123456" "read" "{}")))
+                     (list "JSON null before an identifier"
+                           (list (list (json-object "id" nil "index" 0 "function"
+                                                    (json-object "name" "read" "arguments" "{")))
+                                 (list (tool "abc123456" nil "}" 0)))
+                           '(("abc123456" "read" "{}")))
+                     (list "unresolved missing identifier"
+                           (list (list (tool nil "read" "{}" 0))) 'provider-protocol-error)
+                     (list "unresolved string sentinel"
+                           (list (list (tool "null" "read" "{}" 0))) 'provider-protocol-error)
+                     (list "unresolved JSON null"
+                           (list (list (json-object "id" nil "index" 0 "function"
+                                                    (json-object "name" "read" "arguments" "{}"))))
+                           'provider-protocol-error))
           for source = (with-output-to-string (stream)
                          (dolist (chunk chunks)
                            (write-string (test-sse-event-string
@@ -303,14 +341,24 @@
                                          (json-object) "tools" "tool_calls"))
                                        stream)
                          (format stream "data: [DONE]~2%"))
-          for items = (provider-result-output-items
-                       (provider-consume-stream (make-instance 'chat-completions-provider)
-                                                (make-string-input-stream source) #'identity))
-          do (test-assert (equal (loop for item in items
-                                       collect (list (json-get item "call_id") (json-get item "name")
-                                                     (json-get item "arguments")))
-                                 expected)
-                          (format nil "~A are decoded" name))))
+          for events = nil
+          for outcome = (handler-case
+                            (provider-consume-stream
+                             (make-instance 'chat-completions-provider) (make-string-input-stream source)
+                             (lambda (event) (push event events)))
+                          (provider-protocol-error (condition) condition))
+          do (if (eq expected 'provider-protocol-error)
+                 (test-assert (and (typep outcome 'provider-protocol-error)
+                                   (notany (lambda (event) (typep event 'provider-item-event)) events))
+                              (format nil "~A fails before any completed item is exposed" name))
+                 (test-assert
+                  (and (typep outcome 'provider-result)
+                       (eq (provider-result-turn-completion outcome) ':continue)
+                       (equal (loop for item in (provider-result-tool-calls outcome)
+                                    collect (list (json-get item "call_id") (json-get item "name")
+                                                  (json-get item "arguments")))
+                              expected))
+                  (format nil "~A are decoded" name)))))
   nil)
 
 (defun test-chat-content-references ()
