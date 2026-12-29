@@ -862,10 +862,12 @@
 (defun anthropic-provider-test--thinking-blocks ()
   "Test streamed thinking and redacted-thinking blocks survive replay."
   (dolist (case
-           (list (list "nonempty" "reason" "signed-reason" "opaque-cipher")
-                 (list "empty" "" "signed-empty" "opaque-empty")))
-    (destructuring-bind (label thinking signature redacted-data) case
+           (list (list "nonempty" "reason" " and stream" "signed-reason" "opaque-cipher")
+                 (list "empty" "" "" "signed-empty" "opaque-empty")))
+    (destructuring-bind (label thinking delta signature redacted-data) case
       (let* ((provider (make-instance 'anthropic-messages-provider))
+             (streamed nil)
+             (expected (concatenate 'string thinking delta))
              (result
                (anthropic-provider-test--consume
                 provider
@@ -882,7 +884,7 @@
                        "index" 0
                        "delta"
                        (json-object "type" "thinking_delta"
-                                    "thinking" ""))
+                                    "thinking" delta))
                       (json-object
                        "type" "content_block_delta"
                        "index" 0
@@ -899,27 +901,39 @@
                         "data" redacted-data))
                       (json-object "type" "content_block_stop" "index" 1)
                       (anthropic-provider-test--message-delta "end_turn")
-                      (json-object "type" "message_stop")))))
+                      (json-object "type" "message_stop"))
+                :event-callback (lambda (event) (push event streamed)))))
         (let* ((items         (provider-result-output-items result))
                (thinking-item (aref (json-get (first items) "content") 0))
                (redacted-item (aref (json-get (second items) "content") 0))
                (messages      (anthropic--input-messages provider items))
-               (content       (json-get (first messages) "content")))
+               (content       (json-get (first messages) "content"))
+               (reasoning     (remove-if-not
+                               (lambda (event) (typep event 'reasoning-delta-event))
+                               (reverse streamed))))
           (test-assert
            (and (= (length items) 2)
                 (json-string= (json-get thinking-item "type") "thinking")
-                (string= (json-get thinking-item "thinking") thinking)
+                (string= (json-get thinking-item "thinking") expected)
                 (string= (json-get thinking-item "signature") signature)
                 (json-string= (json-get redacted-item "type") "redacted_thinking")
                 (string= (json-get redacted-item "data") redacted-data))
            (format nil "~A thinking blocks retain signed and redacted content" label))
           (test-assert
            (and (json-string= (json-get (aref content 0) "type") "thinking")
-                (string= (json-get (aref content 0) "thinking") thinking)
+                (string= (json-get (aref content 0) "thinking") expected)
                 (string= (json-get (aref content 0) "signature") signature)
                 (json-string= (json-get (aref content 1) "type") "redacted_thinking")
                 (string= (json-get (aref content 1) "data") redacted-data))
-           (format nil "~A thinking blocks replay byte-for-byte" label))))))
+           (format nil "~A thinking blocks replay byte-for-byte" label))
+          (if (plusp (length expected))
+              (test-assert
+               (let ((texts (mapcar #'reasoning-delta-event-text reasoning)))
+                 (and (= (length texts) 2)
+                      (string= (format nil "~{~A~}" texts) expected)))
+               (format nil "~A thinking start and non-empty delta emit reasoning deltas" label))
+              (test-assert (null reasoning)
+                           "empty thinking and redacted thinking emit no reasoning deltas"))))))
 
   (dolist (case
            (list

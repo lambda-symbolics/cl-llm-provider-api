@@ -63,8 +63,8 @@ The model has begun generating, so retrying the request bills a fresh generation
     :initarg       :text
     :reader        reasoning-delta-event-text
     :type          string
-    :documentation "The newly received visible reasoning summary text."))
-  (:documentation "An incremental visible reasoning summary update."))
+    :documentation "The newly received visible reasoning text."))
+  (:documentation "An incremental visible reasoning update."))
 
 (defclass provider-item-event (provider-event)
   ((item
