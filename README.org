@@ -206,15 +206,15 @@ metadata without introducing application objects into the wire layer.
 Construct =WIRE-REQUEST= with =:model=, =:items=, =:prefix=, =:suffix=, and an
 =:options= property list. Supply already-projected history and instruction texts.
 Call =PROVIDER-REQUEST-OBJECT= with a provider, the projection, and tool vector.
-Responses accepts namespace declarations; Chat Completions and Messages accept
-encoded tools. Use =PROVIDER-WIRE-TOOLS= for protocol-specific tool projection.
+Responses accepts function schemas and namespace groups; Chat Completions and
+Messages accept encoded tools. Use =PROVIDER-WIRE-TOOLS= for tool projection.
 
 Shared options include =:maximum-output-tokens= and =:tool-choice=. A
 =:tool-choice= of =:none= keeps the tool definitions, and so the cached prefix
 they start, but asks the model to answer without calling one; the default is
-=:auto=. A list of a namespace and a tool name, such as =("fs" "read")=, makes
-the model call that tool; Messages also turns parallel calls off for such a
-request. Messages and GenerateContent accept =:failed-output-p=, a function of
+=:auto=. A bare name such as ="read"= or a pair such as =("fs" "read")= forces
+that function where supported; Messages also turns parallel calls off for such
+a request. Messages and GenerateContent accept =:failed-output-p=, a function of
 one function-call output item that returns true for the result of a failed tool
 call: Messages then sends =is_error= on the result, and GenerateContent sends
 the output under =error=. Responses and Chat Completions have no such field.
@@ -399,7 +399,7 @@ families. =PROVIDER-WIRE-PROTOCOL= returns =:RESPONSES-API=,
 
 Request implementations can specialize:
 
-- =PROVIDER-WIRE-TOOL-NAME=, =PROVIDER-WIRE-TOOL=, and =PROVIDER-WIRE-TOOLS=
+- =PROVIDER-WIRE-TOOL= and =PROVIDER-WIRE-TOOLS=
 - =PROVIDER-WIRE-INPUT-ITEM=
 - =PROVIDER-RESPONSES-WIRE-EFFORT=
 - =PROVIDER-RESPONSES-REASONING-SUMMARY=
@@ -409,9 +409,9 @@ Request implementations can specialize:
 - =PROVIDER-RESPONSES-REQUEST-FIELDS=
 - =PROVIDER-REQUEST-OBJECT=
 
-The Responses API default joins a namespace and tool name with a dot. Wire
-objects remain application-defined values, so the library does not impose a
-JSON representation. Responses instructions use conversation input items by
+The default wire tool name is the function leaf verbatim. Wire objects are
+application-defined values, so the protocol does not impose a JSON
+representation. Responses instructions use conversation input items by
 default. Providers may return =:TOP-LEVEL= from
 =PROVIDER-RESPONSES-INSTRUCTIONS-PLACEMENT= to use a top-level =instructions=
 request field instead.
@@ -429,26 +429,18 @@ the wire projection is a model-facing hint, not an execution validator.
 Use =OPENAI-COMPATIBLE--WIRE-PARAMETERS= when projecting function parameters
 for another endpoint with the same object-root restriction.
 
-** Deferred namespaces and tool search
+** Function names
 
-Set =:DEFERRED-TOOL-LOADING-P= in the options of a Responses =WIRE-REQUEST=
-if the endpoint supports deferred namespaces. Pass a list of namespace names
-in =:ALWAYS-EAGER-NAMESPACES= to declare those functions upfront. If you force
-a tool with =:TOOL-CHOICE=, the namespace of that tool is also declared upfront.
-Calls to eager functions are replayed under the same wire names as their declarations.
-Calls to deferred functions keep their namespace. Use =:TOOL-SEARCH-DESCRIPTION=
-to set the description of the client tool search tool.
+Pass standalone function schemas for ordinary tools such as =learn= and =use=.
+You can also pass namespace groups for restricted tool sets. Across the flat
+protocols, the function name is the leaf name verbatim. Duplicate leaf names
+are rejected with =CONFIGURATION-ERROR=, including duplicates across groups.
+Use dotted operation names inside tool arguments rather than wire names.
 
-=PROVIDER-DEFERRED-WIRE-TOOLS= declares every namespace with
-=defer_loading= functions and adds one client-executed =tool_search= tool
-(=PROVIDER-TOOL-SEARCH-TOOL=, with a host description). When the model answers
-with a call, =PROVIDER-TOOL-SEARCH-CALL-P= recognizes it and
-=PROVIDER-TOOL-SEARCH-OUTPUT= answers it from the offered namespaces: terms
-from the query score exact tool names over name fragments, namespace names and
-description words, a term naming a namespace exposes all of it, and at most
-=*PROVIDER-TOOL-SEARCH-DEFAULT-LIMIT*= other tools are returned.
-=PROVIDER-TOOL-SEARCH-OUTPUT-REPLAY= rebuilds a stored output for the next
-request, or replays it empty with =:TRIMMING-P= for compaction.
+Set =:TOOL-CHOICE= to a bare function name to force a call where the endpoint
+supports it. The =(namespace name)= form also selects the bare leaf name.
+Returned function names are passed through unchanged. Resolve local namespaces
+against the offered tools in the application.
 
 ** Gemini GenerateContent
 
@@ -458,7 +450,7 @@ become =contents= (calls with decoded =args=, results as =functionResponse=
 named after their call, reasoning as thought parts, images as inline base64
 data), and suffix texts trail as one user content. =:MAXIMUM-OUTPUT-TOKENS=
 and =:INCLUDE-THOUGHTS-P= fill =generationConfig=. The SSE consumer streams
-thought and answer text, decodes namespaced calls, maps usage, completes on
+thought and answer text, preserves function leaf names, maps usage, completes on
 =STOP=, and signals an incomplete response for =MAX_TOKENS=. A host that wraps
 each response in an envelope specializes =PROVIDER-GEMINI-STREAM-RESPONSE=.
 
@@ -645,8 +637,8 @@ the context window from whichever of the common field names a catalog uses.
 Load =cl-llm-provider-api/wire= and instantiate or subclass
 =OPENAI-COMPATIBLE-RESPONSES-PROVIDER= for Responses endpoints that accept
 OpenAI function names and schemas. The provider uses the shared Responses
-request and stream protocols. It flattens namespaced function names into a
-reversible grammar-safe form and restores them on completed tool calls.
+request and stream protocols. Function declarations, returned calls, and replay
+use the bare function leaf unchanged.
 Applications supply credentials, endpoints, transport, and conversation state.
 
 * Dependencies
@@ -676,13 +668,10 @@ COLL-Attribution, copyright 2026 Lambda Symbolics OÜ. See =LICENSE.lisp=.
 
 * Tool and schema helpers
 
-The exported tool helpers provide provider-safe names, JSON Schema builders,
-required-argument diagnostics, conservative placeholders, and ordered
-namespace grouping without depending on application registry classes.
-=PROVIDER-TOOL-IDENTIFIER-MAP= sanitizes UTF-8 raw names and appends a stable
-FNV-1a suffix within the 23-character Chat Completions budget.  It signals
-specific duplicate, limit, and collision conditions.  Use
-=PROVIDER-ARRAY-SCHEMA= and =PROVIDER-ENUM-SCHEMA= for reusable schema shapes;
+The exported tool helpers provide JSON Schema builders, required-argument
+diagnostics, conservative placeholders, and ordered namespace grouping without
+depending on application registry classes. Use =PROVIDER-ARRAY-SCHEMA= and
+=PROVIDER-ENUM-SCHEMA= for reusable schema shapes;
 their optional descriptions are omitted when =NIL=.
 
 * Automatic Copilot model selection

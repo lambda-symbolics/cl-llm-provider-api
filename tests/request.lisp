@@ -155,7 +155,7 @@
                      "cleanup errors do not change successful completion ownership")))))
 
 (defun test-request-tool-choice ()
-  "Keep tool definitions when a request disables or forces calls, on every wire format."
+  "Test that disabling and forcing calls preserve tool definitions on every wire format."
   (let* ((namespaces
            (json-array
             (json-object "type" "namespace" "name" "fs"
@@ -199,84 +199,77 @@
                          tools)))
                  (let ((automatic (encode nil))
                        (disabled  (encode (list :tool-choice ':none)))
-                       (forced    (encode (list :tool-choice '("fs" "read")))))
+                       (forced    (encode (list :tool-choice '("fs" "read"))))
+                       (bare      (encode (list :tool-choice "read"))))
                    (test-assert (string= (funcall choice-of automatic) "auto")
                                 (format nil "~(~A~) lets the model choose tools by default"
                                         class))
                    (test-assert (string= (funcall choice-of disabled) "none")
                                 (format nil "~(~A~) disables calls on request" class))
-                   (test-assert (string= (funcall forced-of
-                                                  (or (json-get forced "tool_choice")
-                                                      (json-get forced "toolConfig")))
-                                         (provider-wire-tool-name provider "fs" "read"))
-                                (format nil "~(~A~) forces the named tool" class))
+                   (test-assert (every (lambda (request)
+                                         (string= (funcall forced-of
+                                                           (or (json-get request "tool_choice")
+                                                               (json-get request "toolConfig")))
+                                                  "read"))
+                                       (list forced bare))
+                                (format nil "~(~A~) forces bare and grouped function names" class))
                    (test-assert (every (lambda (request)
                                          (string= (json-encode (json-get automatic "tools"))
                                                   (json-encode (json-get request "tools"))))
-                                       (list disabled forced))
+                                       (list disabled forced bare))
                                 (format nil "~(~A~) keeps identical tool definitions"
                                         class))))))))
 
-(defun test-request-deferred-tools ()
-  "Apply forced choice to declarations without rewriting historical calls or search output."
-  (let* ((provider  (make-instance 'responses-api-provider))
-         (names     '("review" "checkpoint" "lookup"))
-         (tools     (map 'vector
-                         (lambda (name)
-                           (json-object "type" "namespace" "name" name
-                                        "tools" (json-array
-                                                 (json-object "name" "run"
-                                                              "parameters" (json-object)))))
-                         names))
-         (calls     (mapcar (lambda (name)
-                              (json-object "type" "function_call" "call_id" name
-                                           "namespace" name "name" "run" "arguments" "{}"))
-                            names))
-         (expansion (json-object "type" "tool_search_output" "call_id" "search"
-                                  "status" "completed" "execution" "client"
-                                  "tools" (remove "checkpoint" tools :test #'equal
-                                                  :key                     (lambda (entry) (json-get entry "name"))))))
-    (dolist (forced-p '(nil t))
-      (let* ((projection (make-instance 'wire-request :model "m"
-                                        :items               (append calls (list expansion))
-                                        :options             (list :deferred-tool-loading-p t
-                                                                   :always-eager-namespaces '("checkpoint")
-                                                                   :tool-choice             (if forced-p
-                                                                                                '("review" "run")
-                                                                                                ':auto))))
-             (request    (provider-request-object provider projection tools))
-             (wire-tools (json-get request "tools"))
-             (wire-input (json-get request "input")))
-        (loop for name in names
-              for item across wire-input
-              for eager-p = (or (string= name "checkpoint")
-                                (and forced-p (string= name "review")))
-              for flat-name = (provider-wire-tool-name provider name "run")
-              for declaration = (find (if eager-p flat-name name) wire-tools
-                                      :key (lambda (tool) (json-get tool "name")) :test #'equal)
-              do (test-assert
-                  (if eager-p
-                      (equal (json-get declaration "type") "function")
-                      (and (equal (json-get declaration "type") "namespace")
-                           (eq (json-get (aref (json-get declaration "tools") 0)
-                                         "defer_loading") t)))
-                  "Current eager and deferred declarations follow the forced choice.")
-                 (test-assert
-                  (if (string= name "checkpoint")
-                      (and (equal (json-get item "name") flat-name)
-                           (not (nth-value 1 (json-get-present item "namespace"))))
-                      (and (equal (json-get item "namespace") name)
-                           (equal (json-get item "name") "run")))
-                  "Only the always-eager legacy call replays under a flat name."))
-        (test-assert
-         (equal (map 'list (lambda (entry) (json-get entry "name"))
-                     (json-get (aref wire-input (length calls)) "tools"))
-                '("review" "lookup"))
-         "Tool search replay preserves the stored private namespaces.")
-        (when forced-p
-          (test-assert (equal (json-get (json-get request "tool_choice") "name")
-                              (provider-wire-tool-name provider "review" "run"))
-                       "The forced choice uses the eager function name."))))))
+(defun test-request-flat-tools ()
+  "Test that flat adapters preserve bare names and reject ambiguous schema groups."
+  (flet ((tool (name)
+           "Return a standalone function schema with NAME."
+           (json-object "type" "function" "name" name "description" name
+                        "parameters" (json-object "type" "object" "properties" (json-object))))
+
+         (group (namespace tool)
+           "Return a namespace group containing TOOL."
+           (json-object "type" "namespace" "name" namespace "tools" (vector tool))))
+    (dolist (class '(responses-api-provider openai-compatible-responses-provider
+                     chat-completions-provider anthropic-messages-provider
+                     gemini-generate-content-provider ollama-cloud-provider))
+      (let* ((provider (make-instance class))
+             (bare     (vector (tool "learn") (tool "use")))
+             (grouped  (vector (group "first" (tool "learn")) (group "second" (tool "use"))))
+             (mixed    (vector (tool "learn") (group "second" (tool "use")))))
+        (dolist (schemas (list bare grouped mixed))
+          (let* ((wire (provider-wire-tools provider schemas))
+                 (names (map 'list (lambda (entry)
+                                     (json-get (or (json-get entry "function") entry) "name"))
+                             wire)))
+            (test-assert (equal names '("learn" "use"))
+                         (format nil "~A preserves bare function names across schema forms." class))))
+        (dolist (schemas (list (vector (tool "read") (tool "read"))
+                              (vector (group "a" (tool "read")) (group "b" (tool "read")))
+                              (vector (tool "read") (group "b" (tool "read")))))
+          (test-assert (handler-case (progn (provider-wire-tools provider schemas) nil)
+                         (configuration-error () t))
+                       (format nil "~A rejects duplicate function leaves." class)))
+        (dolist (name '("Read_With_CASE" "echo.value"))
+          (let ((item (json-object "type" "function_call" "call_id" "call" "name" name "arguments" "{}")))
+            (test-assert (equal name (json-get (provider-normalize-output-item provider item) "name"))
+                         (format nil "~A passes returned function names through unchanged." class)))))))
+  (let* ((provider (make-instance 'responses-api-provider))
+         (call (json-object "type" "function_call" "call_id" "call" "namespace" "functions"
+                           "name" "use" "arguments" "{\"name\":\"resource.read\"}"
+                           "responses_wire_name" (json-object "family" "CUSTOM" "name" "old-wire-name")))
+         (request (provider-request-object
+                   provider
+                   (make-instance 'wire-request :model "m"
+                                  :items (list (json-object "type" "tool_search_call") call
+                                               (json-object "type" "tool_search_output")))
+                   #()))
+         (input (json-get request "input")))
+    (test-assert (and (= (length input) 1)
+                      (equal (json-get (aref input 0) "name") "use")
+                      (equal (json-get (aref input 0) "arguments") "{\"name\":\"resource.read\"}")
+                      (not (nth-value 1 (json-get-present (aref input 0) "responses_wire_name"))))
+                 "Historical discovery metadata is omitted while ordinary call arguments replay.")))
 
 (defun test-request-strict-tools ()
   "Declare a strict function schema only for a tool that asks for one."
@@ -477,7 +470,7 @@
   (test-request-transport-conditions)
   (test-request-cleanup-failure-precedence)
   (test-request-tool-choice)
-  (test-request-deferred-tools)
+  (test-request-flat-tools)
   (test-request-strict-tools)
   (test-request-suffix-follows-history)
   (test-request-volatile-tail)

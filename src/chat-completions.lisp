@@ -1,17 +1,5 @@
 (in-package #:cl-llm-provider-api)
 
-(defun openai-compatible--wire-tool-name (namespace name)
-  "Encode NAMESPACE and NAME with the shared grammar-safe provider codec."
-  (let ((*provider-wire-function-name-maximum-length*
-         *openai-compatible-wire-tool-name-maximum-length*))
-    (provider-wire-function-name--encode namespace name)))
-
-(defun openai-compatible--decode-wire-tool-name (wire-name)
-  "Decode a namespaced Chat Completions function name, if it is ours."
-  (let ((*provider-wire-function-name-maximum-length*
-         *openai-compatible-wire-tool-name-maximum-length*))
-    (provider-wire-function-name--decode wire-name)))
-
 (defun openai-compatible--wire-parameters (schema)
   "Project SCHEMA to a non-strict object hint accepted by Chat Completions.
 
@@ -70,39 +58,14 @@ of positive alternatives without mutating the host's validation schema."
    (openai-compatible--wire-parameters (json-get tool "parameters"))
    "strict" (provider-tool-strict tool)))
 
-(defun openai-compatible--wire-tool (namespace tool)
-  "Return one namespaced Autolith TOOL as a Chat Completions function tool."
-  (json-object "type" "function" "function"
-   (openai-compatible--wire-function
-    (openai-compatible--wire-tool-name namespace (json-get tool "name")) tool)))
-
-(defun openai-compatible--standalone-wire-tool (entry)
-  "Normalize one standalone Responses function ENTRY for Chat Completions."
-  (when
-      (and (json-object-p entry) (json-string= (json-get entry "type") "function")
-           (non-empty-string-p (json-get entry "name")))
-    (json-object "type" "function" "function"
-     (openai-compatible--wire-function (json-get entry "name") entry))))
-
-(defun openai-compatible--wire-tools (tool-namespaces)
-  "Flatten Autolith namespaces into standard Chat Completions tools."
-  (coerce
-   (loop for entry across tool-namespaces
-         append (cond
-                 ((and (json-object-p entry)
-                       (json-string= (json-get entry "type") "namespace")
-                       (non-empty-string-p (json-get entry "name"))
-                       (vectorp (json-get entry "tools")))
-                  (loop for tool across (json-get entry "tools")
-                        when (json-object-p tool)
-                        collect (openai-compatible--wire-tool (json-get entry "name")
-                                 tool)))
-                 (t
-                  (let ((standalone (openai-compatible--standalone-wire-tool entry)))
-                    (if standalone
-                        (list standalone)
-                        nil)))))
-   'vector))
+(defun openai-compatible--wire-tools (tools)
+  "Project bare function leaves as Chat Completions tools."
+  (map 'vector
+       (lambda (entry)
+         (json-object "type" "function" "function"
+                      (openai-compatible--wire-function (json-get entry "name") entry)))
+       (remove-if-not (lambda (entry) (json-string= (json-get entry "type") "function"))
+                      (provider--flat-tools tools))))
 
 (defun openai-compatible--chat-content-part (part)
   "Translate one Responses content PART into a Chat Completions part."
@@ -138,13 +101,6 @@ of positive alternatives without mutating the host's validation schema."
         (t
          (bounded-string content :limit 2000))))
 
-(defun openai-compatible--wire-call-name (item)
-  "Return the flat Chat Completions function name for function-call ITEM."
-  (let ((namespace (json-get item "namespace")) (name (json-get item "name")))
-    (if (non-empty-string-p namespace)
-        (openai-compatible--wire-tool-name namespace name)
-        name)))
-
 (defun openai-compatible--chat-message (item)
   "Translate a Responses message ITEM into a Chat Completions message."
   (let ((role (json-get item "role")))
@@ -158,8 +114,7 @@ of positive alternatives without mutating the host's validation schema."
 (defun openai-compatible--chat-function-call-entry (item)
   "Translate one Responses function-call ITEM into a Chat tool-call entry."
   (json-object "id" (json-get item "call_id") "type" "function" "function"
-   (json-object "name" (openai-compatible--wire-call-name item) "arguments"
-    (or (json-get item "arguments") "{}"))))
+   (json-object "name" (json-get item "name") "arguments" (or (json-get item "arguments") "{}"))))
 
 (defun openai-compatible--chat-function-calls (items &key content)
   "Translate consecutive function-call ITEMS into one assistant message with CONTENT."
@@ -592,36 +547,6 @@ an empty object can be sent before the fragments."
            (t
             "{}")))))
 
-(defun openai-compatible--fallback-tool-name (name)
-  "Split a canonical dotted tool NAME a model echoed instead of ours.
-
-Models that do not repeat the encoded function names verbatim commonly
-reproduce the dotted canonical name from the prompt, sometimes with a
-stray leading dot. A bare name without a namespace half is left for
-the registry's unique-name dispatch."
-  (let* ((trimmed   (string-left-trim "." name))
-         (separator (position #\FULL_STOP trimmed)))
-    (if (and separator (plusp separator) (< (1+ separator) (length trimmed)))
-        (values (subseq trimmed 0 separator) (subseq trimmed (1+ separator)))
-        (values nil (and (plusp (length trimmed)) trimmed)))))
-
-(defmethod provider-normalize-output-item
-           ((provider chat-completions-provider) (item hash-table))
-  "Strip server identifiers and split encoded names into namespaced calls."
-  (call-next-method)
-  (when (clinker-transcript:function-call-item-p item)
-    (let ((name (json-get item "name")))
-      (when (stringp name)
-        (multiple-value-bind (namespace tool-name)
-            (openai-compatible--decode-wire-tool-name name)
-          (unless (and namespace tool-name)
-            (multiple-value-setq (namespace tool-name)
-              (openai-compatible--fallback-tool-name name)))
-          (when tool-name
-            (when namespace (setf (gethash "namespace" item) namespace))
-            (setf (gethash "name" item) tool-name))))))
-  item)
-
 (defparameter *openrouter-reasoning-detail-limit* 4096
   "The most reasoning detail objects retained from one OpenRouter response.")
 
@@ -825,12 +750,6 @@ can follow the finish reason."
                                         output-items)
                          :usage usage :metadata metadata :turn-state nil :turn-completion
                          turn-completion))))))
-
-(defmethod provider-wire-tool-name
-    ((provider chat-completions-provider) (namespace string) (name string))
-  "Encode a reversible namespaced Chat Completions function name."
-  (declare (ignore provider))
-  (openai-compatible--wire-tool-name namespace name))
 
 (defmethod provider-wire-tools ((provider chat-completions-provider) (tools vector))
   "Encode projected namespaces as Chat Completions function declarations."

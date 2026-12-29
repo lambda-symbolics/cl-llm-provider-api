@@ -108,7 +108,7 @@
 (defun ollama-test--chat ()
   "Exercise native reasoning/content/tool replay, multi-round calls, usage and stream failures."
   (let* ((client    (make-instance 'ollama-cloud-provider))
-         (wire-name (provider-wire-tool-name client "ns" "lookup"))
+         (wire-name "lookup")
          (call      (json-object "function" (json-object "name" wire-name "arguments" (json-object "q" "one"))))
          (events    nil)
          (result
@@ -203,7 +203,7 @@
 (defun ollama-test--without-callback ()
   "Test that native results include text, thinking, tools and completion without a callback."
   (let* ((client    (make-instance 'ollama-cloud-provider))
-         (wire-name (provider-wire-tool-name client "ns" "lookup"))
+         (wire-name "lookup")
          (call      (json-object "function" (json-object "name" wire-name "arguments" (json-object "q" "one"))))
          (result
            (provider-execute-request
@@ -225,7 +225,6 @@
                           "Text was lost without a callback")
       (ollama-test--check (= 1 (length tools)) "Tool call was lost without a callback")
       (ollama-test--check (equal "lookup" (json-get (first tools) "name")) "Tool name was lost without a callback")
-      (ollama-test--check (equal "ns" (json-get (first tools) "namespace")) "Tool namespace was lost without a callback")
       (ollama-test--check (eq ':continue (provider-result-turn-completion result)) "Tool call did not continue the turn")
       (ollama-test--check (= 7 (json-get (provider-result-usage result) "output_tokens")) "Usage was lost without a callback")
       (ollama-test--check (equal "stop" (provider-response-metadata-finish-reason (provider-result-metadata result)))

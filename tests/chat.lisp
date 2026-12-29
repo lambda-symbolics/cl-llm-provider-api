@@ -196,7 +196,11 @@
              (before          (json-encode schema))
              (tool            (json-object "name" "content" "description" "Choose a query or patterns."
                                            "parameters" schema))
-             (wire            (json-get (openai-compatible--wire-tool "search" tool) "function"))
+             (wire            (json-get (aref (provider-wire-tools
+                                               (make-instance 'chat-completions-provider)
+                                               (vector (json-object "type" "namespace" "name" "search"
+                                                                    "tools" (vector tool)))) 0)
+                                        "function"))
              (parameters      (json-get wire "parameters"))
              (wire-properties (json-get parameters "properties")))
         (test-assert
@@ -217,29 +221,6 @@
            (and (json-get wire-properties "patterns")
                 (= (length (json-get (json-get wire-properties "query") "anyOf")) 2))
            "branch properties and alternative property types are advertised"))))))
-
-(defun test-chat-tool-name-recovery ()
-  "Round-trip wire tool names and recover legacy and dotted echoes."
-  (dolist (case '(("mcp__demo" "call_name") ("mcp__server" "get__status")))
-    (destructuring-bind (expected-namespace expected-name) case
-      (multiple-value-bind (namespace name)
-          (openai-compatible--decode-wire-tool-name
-           (openai-compatible--wire-tool-name expected-namespace expected-name))
-        (test-assert (and (equal namespace expected-namespace) (equal name expected-name))
-                     "tool names preserve both namespace and name"))))
-  (multiple-value-bind (namespace name)
-      (openai-compatible--decode-wire-tool-name "acmVzb3VyY2UAcmVhZA")
-    (test-assert (and (equal namespace "resource") (equal name "read"))
-                 "legacy Base64 wire names decode"))
-  (let* ((component (make-string 20 :initial-element #\_))
-         (wire-name (openai-compatible--wire-tool-name component component)))
-    (test-assert (<= (length wire-name) *openai-compatible-wire-tool-name-maximum-length*)
-                 "wire names respect the protocol length limit"))
-  (multiple-value-bind (namespace name)
-      (openai-compatible--fallback-tool-name "fs.view-image")
-    (test-assert (and (equal namespace "fs") (equal name "view-image"))
-                 "canonical dotted echoes recover their namespace"))
-  nil)
 
 (defun test-chat-tool-arguments ()
   "Test that string fragments and complete objects both produce the tool arguments."
@@ -585,65 +566,18 @@
                      "the UTF-8 limit includes nested fields, multibyte text and array punctuation"))))
   nil)
 
-(defun test-compatible-responses-name-roundtrip ()
-  "Test emitted names, streamed dispatch and history replay across escape boundaries."
-  (let ((provider (make-instance 'openai-compatible-responses-provider)))
-    (dolist (case '(("fs" "read_x000041.")
-                    ("m_x000041." "read")
-                    ("fs" "read_x000041_x000042.")
-                    ("fs" "read_x000041_")
-                    ("fs" "read_x000041")
-                    ("fs" "read_x000041z")
-                    ("fs" "read_x000041λ")))
-      (destructuring-bind (namespace name) case
-        (let* ((wire       (provider-wire-tool-name provider namespace name))
-               (tool       (json-object "name" name "parameters" (json-object "type" "object")))
-               (namespaces (vector (json-object "type" "namespace" "name" namespace
-                                               "tools" (vector tool))))
-               (history    (json-object "type" "function_call" "call_id" "call-1"
-                                        "namespace" namespace "name" name "arguments" "{}"))
-               (request    (provider-request-object
-                            provider (make-instance 'wire-request :model "model" :items (list history))
-                            namespaces))
-               (declared   (json-get (aref (json-get request "tools") 0) "name"))
-               (source     (concatenate
-                            'string
-                            (test-sse-event-string
-                             (json-object "type" "response.output_item.done" "item"
-                                          (json-object "type" "function_call" "call_id" "call-1"
-                                                       "name" declared "arguments" "{}")))
-                            (test-sse-event-string
-                             (json-object "type" "response.completed" "response"
-                                          (json-object "id" "response-1")))))
-               (result     (provider-consume-stream provider (make-string-input-stream source) #'identity))
-               (call       (first (provider-result-tool-calls result)))
-               (replay     (provider-wire-input-item provider call)))
-          (test-assert (and (equal declared wire)
-                            (equal (json-get (aref (json-get request "input") 0) "name") wire))
-                       "the declaration and prior history use the same compatible name")
-          (test-assert (and (equal (json-get call "namespace") namespace)
-                            (equal (json-get call "name") name)
-                            (equal (json-get replay "name") declared))
-                       "the streamed dispatch identity and replay round-trip"))))
-    (let ((name (concatenate 'string (make-string 32 :initial-element #\a) "_x000041.")))
-      (test-assert (handler-case
-                       (progn (provider-wire-tool-name provider "ns" name) nil)
-                     (configuration-error () t))
-                   "corrected names exceeding the wire limit are rejected")))
-  nil)
-
 (defun test-compatible-responses ()
   "Test compatible Responses requests, streamed tool calls, replay and failures."
   (let* ((provider   (make-instance 'openai-compatible-responses-provider))
-         (name       (provider-wire-tool-name provider "mcp__demo" "run-name"))
+         (name       "run-name")
          (schema     (json-object "oneOf"
                                   (vector (json-object "type" "object" "properties"
                                                        (json-object "path" (json-object "type" "string"))))))
-         (tool       (json-object "name" "run-name" "description" "Run" "parameters" schema))
-         (namespaces (vector (json-object "type" "namespace" "name" "mcp__demo"
+         (tool       (json-object "name" name "description" "Run" "parameters" schema))
+         (namespaces (vector (json-object "type" "namespace" "name" "demo"
                                          "tools" (vector tool))))
          (history    (json-object "type" "function_call" "call_id" "call-1"
-                                  "namespace" "mcp__demo" "name" "run-name" "arguments" "{}"))
+                                  "namespace" "demo" "name" name "arguments" "{}"))
          (projection (make-instance 'wire-request :model "model" :items (list history)))
          (request    (provider-request-object provider projection namespaces))
          (wire-tool  (aref (json-get request "tools") 0))
@@ -675,10 +609,9 @@
                                             (lambda (event) (push event events))))
            (call   (first (provider-result-tool-calls result)))
            (replay (provider-wire-input-item provider call)))
-      (test-assert (and (equal (json-get call "namespace") "mcp__demo")
-                        (equal (json-get call "name") "run-name")
+      (test-assert (and (equal (json-get call "name") name)
                         (equal (json-get replay "name") name))
-                   "streamed tool calls restore and replay their names")
+                   "streamed tool calls preserve their bare names on replay")
       (test-assert (and (equal (provider-result-response-id result) "response-1")
                         (= (json-get (provider-result-usage result) "input_tokens") 7)
                         (some (lambda (event) (typep event 'assistant-delta-event)) events)
@@ -698,8 +631,6 @@
 
 (defun run-chat-tests ()
   "Run Chat Completions encoding and streamed terminal fixtures."
-  (test-chat-tool-name-recovery)
-  (test-compatible-responses-name-roundtrip)
   (test-compatible-responses)
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
@@ -812,8 +743,7 @@
              (json-object "reasoning_content" "pondering") "chat-test"))
            (first-tool
             (json-object "index" 0 "id" "call-test" "function"
-             (json-object "name" (openai-compatible--wire-tool-name "fs" "read")
-              "arguments" "{\"path\":")))
+             (json-object "name" "read" "arguments" "{\"path\":")))
            (second-tool
             (json-object "index" 0 "function" (json-object "arguments" "\"x\"}")))
            (first-tool-event
@@ -856,10 +786,9 @@
               (string= (json-get item "content") "pondering")))
        "streamed thinking persists as the leading reasoning item")
       (test-assert
-       (and call (string= (json-get call "namespace") "fs")
-            (string= (json-get call "name") "read")
+       (and call (string= (json-get call "name") "read")
             (string= (json-get call "arguments") "{\"path\":\"x\"}"))
-       "fragmented Chat Completions tool calls become namespaced calls")
+       "fragmented Chat Completions tool calls preserve their bare name")
       (test-assert
        (and (find-if (lambda (event) (typep event 'assistant-delta-event)) events)
             (find-if (lambda (event) (typep event 'provider-completed-event)) events))
@@ -889,7 +818,7 @@
              (json-object "tool_calls"
               (json-array
                (json-object "index" 0 "id" "call-empty" "function"
-                (json-object "name" (openai-compatible--wire-tool-name "fs" "read")))))
+                 (json-object "name" "read"))))
              "chat-empty"))
            (finish-event
             (openai-compatible-provider-tests--stream-event (json-object) "chat-empty"

@@ -45,28 +45,17 @@ Nested composition and all other object constraints are preserved."
                     (json-encode constraints))))
     projection))
 
-(defun anthropic--wire-tool (namespace tool)
-  "Return one namespaced projected TOOL as an Anthropic tool declaration."
-  (json-object
-   "name" (openai-compatible--wire-tool-name namespace (json-get tool "name"))
-   "description" (json-get tool "description")
-   "input_schema" (anthropic--input-schema (json-get tool "parameters"))))
+(defun anthropic--wire-tool (tool)
+  "Return an Anthropic declaration with the leaf name of TOOL."
+  (json-object "name" (json-get tool "name")
+               "description" (json-get tool "description")
+               "input_schema" (anthropic--input-schema (json-get tool "parameters"))))
 
-(defun anthropic--wire-tools (tool-namespaces)
-  "Flatten projected namespaces into Anthropic's flat tools array."
-  (coerce
-   (loop for entry across tool-namespaces
-         when (and (json-object-p entry)
-                   (json-string= (json-get entry "type") "namespace")
-                   (non-empty-string-p (json-get entry "name"))
-                   (vectorp (json-get entry "tools")))
-           append (loop for tool across (json-get entry "tools")
-                        when (and (json-object-p tool)
-                                  (non-empty-string-p (json-get tool "name")))
-                          collect (anthropic--wire-tool
-                                   (json-get entry "name")
-                                   tool)))
-   'vector))
+(defun anthropic--wire-tools (tools)
+  "Project namespace groups and bare functions as Anthropic declarations."
+  (map 'vector #'anthropic--wire-tool
+       (remove-if-not (lambda (entry) (json-string= (json-get entry "type") "function"))
+                      (provider--flat-tools tools))))
 
 (defun anthropic--image-source (image-url)
   "Return one Anthropic base64 or remote image source for IMAGE-URL."
@@ -158,7 +147,6 @@ Nested composition and all other object constraints are preserved."
   "Translate one Responses function-call ITEM into an Anthropic tool_use block."
   (let* ((call-id   (json-get item "call_id"))
          (tool-name (json-get item "name"))
-         (namespace (json-get item "namespace"))
          (arguments (json-get item "arguments"))
          (input
            (and (non-empty-string-p arguments)
@@ -173,9 +161,7 @@ Nested composition and all other object constraints are preserved."
     (json-object
      "type" "tool_use"
      "id" call-id
-     "name" (if (non-empty-string-p namespace)
-                (openai-compatible--wire-tool-name namespace tool-name)
-                tool-name)
+     "name" tool-name
      "input" input)))
 
 (defun anthropic--tool-result-block (provider item &key failed-p)
@@ -492,11 +478,6 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                               "name" (anthropic--block-state-name state)
                               "arguments" (anthropic--tool-arguments state :headers headers :response-id response-id :data data)
                               "status" "completed")))
-       (multiple-value-bind (namespace name)
-           (openai-compatible--decode-wire-tool-name (json-get item "name"))
-         (when (and namespace name)
-           (setf (gethash "namespace" item) namespace
-                 (gethash "name" item) name)))
        item))
     ((string= (anthropic--block-state-type state) "redacted_thinking")
      (json-object "type" "message" "status" "completed" "role" "assistant"
@@ -991,17 +972,11 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
   (declare (ignore provider))
   ':anthropic-messages)
 
-(defmethod provider-wire-tool-name
-    ((provider anthropic-messages-provider) (namespace string) (name string))
-  "Encode a reversible namespaced Anthropic function name."
-  (declare (ignore provider))
-  (openai-compatible--wire-tool-name namespace name))
-
 (defmethod provider-wire-tool
-    ((provider anthropic-messages-provider) (namespace string) (tool hash-table))
+    ((provider anthropic-messages-provider) (tool hash-table))
   "Encode one projected tool for the Anthropic Messages protocol."
   (declare (ignore provider))
-  (anthropic--wire-tool namespace tool))
+  (anthropic--wire-tool tool))
 
 (defmethod provider-wire-tools
     ((provider anthropic-messages-provider) (tool-namespaces vector))
@@ -1074,7 +1049,7 @@ final durable message when they were merged into it."
         (anthropic--mark-tool-cache-breakpoint wire-tools :ttl ttl))
       (setf (gethash "tools" request) wire-tools
             (gethash "tool_choice" request)
-            (let ((forced (wire-request-forced-tool provider projection)))
+            (let ((forced (wire-request-forced-tool projection)))
               (if forced
                   (json-object "type" "tool" "name" forced "disable_parallel_tool_use" t)
                   (json-object "type" (wire-request-tool-choice projection))))))

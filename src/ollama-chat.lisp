@@ -2,11 +2,6 @@
 
 ;;;; -- Native Ollama Chat Projection --
 
-(defmethod provider-wire-tool-name ((provider ollama-cloud-provider) (namespace string) (name string))
-  "Encode a reversible namespace/name with the existing flat function codec."
-  (declare (ignore provider))
-  (openai-compatible--wire-tool-name namespace name))
-
 (defmethod provider-wire-tools ((provider ollama-cloud-provider) (tools vector))
   "Flatten tool namespaces and omit unsupported strict-output flags."
   (declare (ignore provider))
@@ -73,7 +68,7 @@
                        (push (json-object "role" (if (equal role "developer") "system" role)
                                           "content" content) messages)))))
               ((json-string= type "function_call")
-               (let ((name       (openai-compatible--wire-call-name item))
+               (let ((name       (json-get item "name"))
                      (identifier (json-get item "call_id")))
                  (unless (and (non-empty-string-p name) (non-empty-string-p identifier))
                    (error 'configuration-error :message "Incomplete Ollama tool call history."))
@@ -262,13 +257,11 @@
                            (vector (json-object "type" "output_text" "text" content))) items))
       (loop for call in (nreverse calls) for index from 0
             for function = (json-get call "function")
-            do (multiple-value-bind (namespace name)
-                   (openai-compatible--decode-wire-tool-name (json-get function "name"))
-                 (let ((item (json-object "type" "function_call" "call_id" (format nil "~A-~D" identifier index)
-                                         "name" (or name (json-get function "name")) "arguments"
-                                         (json-encode (json-get function "arguments")) "status" "completed")))
-                   (when namespace (setf (gethash "namespace" item) namespace))
-                   (push item tool-items) (push item items))))
+            do (let ((item (json-object "type" "function_call" "call_id" (format nil "~A-~D" identifier index)
+                                       "name" (json-get function "name") "arguments"
+                                       (json-encode (json-get function "arguments")) "status" "completed")))
+                 (push item tool-items)
+                 (push item items)))
       (setf items (nreverse items) tool-items (nreverse tool-items))
       (dolist (item items) (funcall event-callback (make-instance 'provider-item-event :item item)))
       (let ((turn (cond (tool-items

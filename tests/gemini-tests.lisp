@@ -33,7 +33,7 @@
                                    "tools" (json-array
                                             (json-object "name" "read" "description" "Read a file"
                                                          "parameters" (json-object "type" "object")))))))
-         (wire-name  (provider-wire-function-name--encode "fs" "read"))
+         (wire-name  "read")
          (request
            (provider-request-object
             provider
@@ -174,8 +174,7 @@
                                                  (json-object
                                                   "functionCall"
                                                   (json-object
-                                                   "name" (provider-wire-function-name--encode
-                                                           "fs" "read")
+                                                   "name" "read"
                                                    "args" (json-object "path" "a")))))
                              "finishReason" "STOP"))
               "usageMetadata" (json-object "promptTokenCount" 10 "candidatesTokenCount" 4
@@ -190,12 +189,11 @@
                       6/1000000)
                    "Gemini output pricing includes both candidates and thoughts")
       (test-assert (and (= (length (provider-result-tool-calls result)) 1)
-                        (string= (json-get call "namespace") "fs")
                         (string= (json-get call "name") "read")
                         (non-empty-string-p (json-get call "call_id"))
                         (string= (json-get call "request_id") "gemini-request")
                         (eq (provider-result-turn-completion result) ':continue))
-                   "a call decodes its namespace, gains an identifier, and continues the turn")
+                   "a bare call gains an identifier and continues the turn")
       (test-assert (and (find-if (lambda (event) (typep event 'reasoning-delta-event)) events)
                         (find-if (lambda (event) (typep event 'assistant-delta-event)) events)
                         (= (length (provider-result-output-items result)) 3))

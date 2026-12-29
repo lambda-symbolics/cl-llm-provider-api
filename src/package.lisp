@@ -79,18 +79,6 @@
            #:gemini-code-assist-run-setup
            #:gemini-code-assist-setup-error
            #:gemini-code-assist-setup-error-stage
-           #:*provider-tool-search-default-limit*
-           #:*provider-tool-search-description*
-           #:provider-deferred-namespace
-           #:provider-deferred-namespace-tool
-           #:provider-deferred-wire-tools
-           #:provider-result-tool-search-calls
-           #:provider-tool-search
-           #:provider-tool-search-call-p
-           #:provider-tool-search-output
-           #:provider-tool-search-output-replay
-           #:provider-tool-search-terms
-           #:provider-tool-search-tool
            #:provider-attempt-failed-event
            #:provider-attempt-failed-event-attempt
            #:provider-attempt-failed-event-elapsed-seconds
@@ -249,16 +237,6 @@
            #:provider-wire-input-item
            #:provider-wire-protocol
            #:provider-wire-tool
-           #:provider-wire-tool-name
-           #:provider-tool-identifier-error
-           #:provider-tool-identifier-duplicate-error
-           #:provider-tool-identifier-limit-error
-           #:provider-tool-identifier-collision-error
-           #:provider-tool-identifier-error-reason
-           #:provider-tool-identifier-map
-           #:*provider-chat-completions-tool-identifier-limit*
-           #:*provider-tool-identifier-hash-characters*
-           #:*provider-tool-identifier-minimum-limit*
            #:provider-object-schema
            #:provider-open-object-schema
            #:provider-array-schema
@@ -356,7 +334,6 @@
            #:provider-incomplete-response
            #:provider-protocol-error
            #:provider-error
-           #:openai-compatible--fallback-tool-name
            #:openai-compatible--function-call-item
            #:openai-compatible--stream-tool-states
            #:openai-compatible--append-tool-delta
@@ -369,16 +346,11 @@
            #:openai-compatible--chat-function-calls
            #:openai-compatible--chat-function-call-entry
            #:openai-compatible--chat-message
-           #:openai-compatible--wire-call-name
            #:openai-compatible--chat-content
            #:openai-compatible--chat-content-part
            #:openai-compatible--wire-tools
-           #:openai-compatible--standalone-wire-tool
-           #:openai-compatible--wire-tool
            #:openai-compatible--wire-function
            #:openai-compatible--wire-parameters
-           #:openai-compatible--decode-wire-tool-name
-           #:openai-compatible--wire-tool-name
            #:provider--signal-event-failure
            #:provider--signal-incomplete-response
            #:provider--event-incomplete-reason
@@ -418,16 +390,6 @@
            #:*provider-error-detail-limit*
            #:*provider-retryable-event-error-codes*
            #:*provider-rate-limit-event-error-codes*
-           #:*provider-wire-function-name-maximum-length*
-           #:provider-wire-function-name--literal-character-p
-           #:provider-wire-function-name--valid-p
-           #:provider-wire-function-name--escape-sequence-p
-           #:provider-wire-function-name--encode-component
-           #:provider-wire-function-name--decode-component
-           #:provider-wire-function-name--encode
-           #:provider-wire-function-name--decode-readable
-           #:provider-wire-function-name--decode-legacy
-           #:provider-wire-function-name--decode
            #:provider-usage--field
            #:provider-usage--nested-field
            #:provider-usage-complete
@@ -446,7 +408,6 @@
            #:provider--close-response-stream
            #:provider--drain-error-body
            #:provider--error-body-text
-           #:*openai-compatible-wire-tool-name-maximum-length*
            #:wire-request
            #:wire-request-model
            #:wire-request-items

@@ -87,8 +87,7 @@
                           (json-object
                            "type" "tool_use"
                            "id" "toolu-1"
-                           "name"
-                           (openai-compatible--wire-tool-name "fs" "read")
+                           "name" "read"
                            "input" (json-object)))
              (json-object "type" "content_block_delta"
                           "index" 1
@@ -113,11 +112,10 @@
      "fragmented text deltas assemble the assistant message")
     (test-assert
      (and call
-          (string= (json-get call "namespace") "fs")
           (string= (json-get call "name") "read")
           (string= (json-get call "call_id") "toolu-1")
           (string= (json-get call "arguments") "{\"path\":\"x\"}"))
-     "fragmented tool_use input becomes a namespaced function call")
+     "fragmented tool_use input becomes a function call")
     (test-assert
      (and (= (json-get usage "input_tokens") 92)
           (= (json-get usage "uncached_input_tokens") 42)
@@ -169,7 +167,7 @@
                    (json-object "type" "message_stop")))))
       (test-assert (eq (provider-result-turn-completion result) ':end)
                    "end_turn completes an Anthropic turn"))
-    (let* ((wire-name (openai-compatible--wire-tool-name "fs" "read"))
+    (let* ((wire-name "read")
            (result
              (anthropic-provider-test--consume
               provider
@@ -492,11 +490,8 @@
                             "ephemeral")
               (json-object-p (json-get request "tool_choice")))
          "the final flattened tool is an explicit cache breakpoint")
-        (let ((wire-name (json-get (aref tools 0) "name")))
-          (multiple-value-bind (namespace name)
-              (openai-compatible--decode-wire-tool-name wire-name)
-            (test-assert (and (string= namespace "plan") (string= name "update"))
-             "wire tool names round-trip through the readable encoding"))))))
+        (test-assert (string= (json-get (aref tools 0) "name") "update")
+                     "tool declarations use the bare function name"))))
   nil)
 
 (defun anthropic-provider-test--failed-tool-results ()

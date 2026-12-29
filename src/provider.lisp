@@ -332,18 +332,8 @@ HEADERS are the response headers, used to identify the request in failures."))
   (declare (ignore provider))
   :chat-completions)
 
-(defgeneric provider-wire-tool-name (provider namespace name)
-  (:documentation
-   "Return NAME inside NAMESPACE encoded for PROVIDER's function namespace."))
-
-(defmethod provider-wire-tool-name
-    ((provider responses-api-provider) (namespace string) (name string))
-  "Join a Responses API tool namespace and name with a dot."
-  (declare (ignore provider))
-  (format nil "~A.~A" namespace name))
-
-(defgeneric provider-wire-tool (provider namespace tool)
-  (:documentation "Return namespaced TOOL encoded for PROVIDER's wire protocol."))
+(defgeneric provider-wire-tool (provider tool)
+  (:documentation "Return the function declaration for TOOL in the wire format of PROVIDER."))
 
 (defgeneric provider-wire-tools (provider tool-namespaces)
   (:documentation

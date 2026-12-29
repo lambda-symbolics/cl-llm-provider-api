@@ -5,9 +5,7 @@
                 #:*character-read-sequence-window*
                 #:*context-contribution-evidence-limit*
                 #:*context-contribution-instruction-limit*
-                #:*provider-chat-completions-tool-identifier-limit*
                 #:*provider-registry-error-class*
-                #:*provider-wire-function-name-maximum-length*
                 #:*sse-end-of-stream*
                 #:*sse-inactivity-seconds*
                 #:*sse-maximum-event-characters*
@@ -167,18 +165,10 @@
                 #:provider-stream-limit-error
                 #:provider-stream-turn
                 #:provider-string-property
-                #:provider-tool-identifier-collision-error
-                #:provider-tool-identifier-duplicate-error
-                #:provider-tool-identifier-error
-                #:provider-tool-identifier-limit-error
-                #:provider-tool-identifier-map
                 #:provider-transport-error
                 #:provider-unauthorized
                 #:provider-usage-normalize
-                #:provider-wire-function-name--decode
-                #:provider-wire-function-name--encode
                 #:provider-wire-protocol
-                #:provider-wire-tool-name
                 #:read-character-sequence
                 #:read-sse-data
                 #:reasoning-delta-event

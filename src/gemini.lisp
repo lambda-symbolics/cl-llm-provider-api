@@ -36,12 +36,6 @@ specialize this to unwrap it."))
       (= status 499)
       (<= 500 status 599)))
 
-(defmethod provider-wire-tool-name
-    ((provider gemini-generate-content-provider) (namespace string) (name string))
-  "Encode one flat, reversible Gemini function name."
-  (declare (ignore provider))
-  (provider-wire-function-name--encode namespace name))
-
 (defmethod provider-wire-tools
     ((provider gemini-generate-content-provider) (tool-namespaces vector))
   "Flatten projected tool namespaces into Gemini function declarations."
@@ -75,7 +69,7 @@ else 0."
     (when (plusp (length tools))
       (setf (gethash "tools" request)
             (json-array (json-object "functionDeclarations" (map 'vector #'json-object-copy tools))))
-      (let ((forced (wire-request-forced-tool provider projection)))
+      (let ((forced (wire-request-forced-tool projection)))
         (cond
           (forced
            (setf (gethash "toolConfig" request)
@@ -191,14 +185,6 @@ reason is a retryable interruption."
          :response-id nil
          :response    nil))
 
-(defun gemini--wire-name (item)
-  "Return portable call ITEM's flat Gemini function name."
-  (let ((namespace (json-get item "namespace"))
-        (name      (json-get item "name")))
-    (if (non-empty-string-p namespace)
-        (provider-wire-function-name--encode namespace name)
-        name)))
-
 (defun gemini--decoded-object (value)
   "Return VALUE when it is a JSON object or a string encoding one, otherwise NIL."
   (cond
@@ -290,7 +276,7 @@ returns true for the result of a failed tool call."
                                     "parts" (gemini--message-parts (json-get item "content")))
                        contents))))
             ((clinker-transcript:function-call-item-p item)
-             (let ((name (gemini--wire-name item)))
+             (let ((name (json-get item "name")))
                (setf (gethash (json-get item "call_id") call-names) name)
                (push (json-object
                       "role" "model"
@@ -330,30 +316,15 @@ returns true for the result of a failed tool call."
     (when (plusp (length text))
       (json-object "role" "user" "parts" (json-array (json-object "text" text))))))
 
-(defun gemini--function-declarations (tool-namespaces)
-  "Flatten namespaces and plain functions in TOOL-NAMESPACES into Gemini declarations."
-  (coerce
-   (loop for entry across tool-namespaces
-         when (json-object-p entry)
-           append (let ((type (json-get entry "type")))
-                    (cond
-                      ((and (json-string= type "namespace")
-                            (non-empty-string-p (json-get entry "name"))
-                            (vectorp (json-get entry "tools")))
-                       (loop for tool across (json-get entry "tools")
-                             when (json-object-p tool)
-                               collect (json-object
-                                        "name" (provider-wire-function-name--encode
-                                                (json-get entry "name") (json-get tool "name"))
-                                        "description" (json-get tool "description")
-                                        "parameters" (json-get tool "parameters"))))
-                      ((json-string= type "function")
-                       (list (json-object "name" (json-get entry "name")
-                                          "description" (json-get entry "description")
-                                          "parameters" (json-get entry "parameters"))))
-                      (t
-                       nil))))
-   'vector))
+(defun gemini--function-declarations (tools)
+  "Project namespace groups and bare functions as Gemini declarations."
+  (map 'vector
+       (lambda (tool)
+         (json-object "name" (json-get tool "name")
+                      "description" (json-get tool "description")
+                      "parameters" (json-get tool "parameters")))
+       (remove-if-not (lambda (entry) (json-string= (json-get entry "type") "function"))
+                      (provider--flat-tools tools))))
 
 (defun gemini--candidate-finished-p (finish-reason headers response-id)
   "Return true when FINISH-REASON completes the response; signal for failing reasons."
@@ -392,10 +363,6 @@ HEADERS supply the request identifier."
                                  "name" wire-name
                                  "arguments" (json-encode (or (json-get function-call "args")
                                                               (json-object))))))
-    (multiple-value-bind (namespace name) (provider-wire-function-name--decode wire-name)
-      (when (and namespace name)
-        (setf (gethash "namespace" item) namespace
-              (gethash "name" item) name)))
     (when (provider--response-request-id headers)
       (setf (gethash "request_id" item) (provider--response-request-id headers)))
     (provider-normalize-output-item provider item)))

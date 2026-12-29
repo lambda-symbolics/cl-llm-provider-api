@@ -24,46 +24,14 @@ prefix they begin, while asking the model to answer without calling one."
       "none"
       "auto"))
 
-(defun wire-request-forced-tool (provider projection)
-  "Return the wire name of the tool PROJECTION makes the model call, or NIL.
-
-A :TOOL-CHOICE option that lists a namespace and a tool name forces that tool."
+(defun wire-request-forced-tool (projection)
+  "Return the bare function name forced by PROJECTION, or NIL."
   (let ((choice (getf (wire-request-options projection) :tool-choice)))
-    (when (consp choice)
-      (destructuring-bind (namespace name) choice
-        (provider-wire-tool-name provider namespace name)))))
-
-(defun responses--eager-namespaces (options)
-  "Return the namespace names to declare as eager for OPTIONS."
-  (let ((choice (getf options :tool-choice))
-        (names  (getf options :always-eager-namespaces)))
-    (if (consp choice)
-        (cons (first choice) names)
-        names)))
-
-(defun responses--project-wire-tools (provider tools &key deferred-p eager-namespaces
-                                                       search-description)
-  "Return TOOLS in the request wire format for PROVIDER."
-  (if deferred-p
-      (flet ((eager-p (entry)
-               (and (json-object-p entry)
-                    (json-string= (json-get entry "type") "namespace")
-                    (member (json-get entry "name") eager-namespaces :test #'equal))))
-        (concatenate 'vector
-                     (provider-deferred-wire-tools (remove-if #'eager-p tools)
-                                                   :description search-description)
-                     (provider-wire-tools provider (remove-if-not #'eager-p tools))))
-      (provider-wire-tools provider tools)))
-
-(defun responses--project-wire-input-item (provider item &key deferred-p always-eager-namespaces)
-  "Encode historical ITEM independently of the current forced tool choice."
-  (if (and deferred-p (json-object-p item)
-           (clinker-transcript:function-call-item-p item)
-           (non-empty-string-p (json-get item "namespace"))
-           (not (responses--historical-wire-name provider item))
-           (not (member (json-get item "namespace") always-eager-namespaces :test #'equal)))
-      (responses--without-wire-name item)
-      (provider-wire-input-item provider item)))
+    (cond
+      ((non-empty-string-p choice)
+       choice)
+      ((consp choice)
+       (second choice)))))
 
 (defmethod provider-request-object
     ((provider responses-api-provider) (projection wire-request) (tools vector)
@@ -82,12 +50,7 @@ number of trailing input messages added for the suffix."
          (suffix-field-p   (eq placement ':input-prefix-and-top-level-suffix))
          (prefix           (wire-request-prefix projection))
          (suffix           (wire-request-suffix projection))
-         (deferred-p       (getf options :deferred-tool-loading-p))
-         (eager-namespaces (and deferred-p (responses--eager-namespaces options)))
-         (wire-tools       (responses--project-wire-tools
-                            provider tools :deferred-p deferred-p :eager-namespaces eager-namespaces
-                            :search-description (getf options :tool-search-description
-                                                     *provider-tool-search-description*)))
+         (wire-tools       (provider-wire-tools provider tools))
          (volatile         (unless suffix-field-p
                              (mapcar #'responses-developer-message
                                      (remove-if-not #'non-empty-string-p suffix))))
@@ -95,12 +58,8 @@ number of trailing input messages added for the suffix."
                             (when (or suffix-field-p (eq placement ':input))
                               (mapcar #'responses-developer-message
                                       (remove-if-not #'non-empty-string-p prefix)))
-                            (mapcar (lambda (item)
-                                      (responses--project-wire-input-item
-                                        provider item :deferred-p deferred-p
-                                        :always-eager-namespaces
-                                        (getf options :always-eager-namespaces)))
-                                    (wire-request-items projection))
+                            (remove nil (mapcar (lambda (item) (provider-wire-input-item provider item))
+                                                (wire-request-items projection)))
                             volatile))
          (request          (json-object "model" (wire-request-model projection)
                                         "input" (coerce input 'vector)
@@ -120,7 +79,7 @@ number of trailing input messages added for the suffix."
            (setf (gethash "instructions" request) instructions)))))
     (when (plusp (length wire-tools))
       (setf (gethash "tool_choice" request)
-            (let ((forced (wire-request-forced-tool provider projection)))
+            (let ((forced (wire-request-forced-tool projection)))
               (if forced
                   (json-object "type" "function" "name" forced)
                   (wire-request-tool-choice projection)))))
@@ -189,7 +148,7 @@ Return the request and the count of volatile history and suffix messages."
     (when (plusp (length tools))
       (setf (gethash "tools" request) tools
             (gethash "tool_choice" request)
-            (let ((forced (wire-request-forced-tool provider projection)))
+            (let ((forced (wire-request-forced-tool projection)))
               (if forced
                   (json-object "type" "function" "function" (json-object "name" forced))
                   (wire-request-tool-choice projection)))))
