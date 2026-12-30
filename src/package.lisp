@@ -212,7 +212,6 @@
            #:provider-responses-instructions-placement
            #:provider-responses-reasoning-summary
            #:provider-responses-request-fields
-           #:provider-responses-request-namespaces
            #:provider-responses-wire-effort
            #:provider-result
            #:provider-result-output-items

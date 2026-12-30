@@ -96,8 +96,6 @@
            "reasoning summary default did not preserve provider")
     (check (eq (provider-normalize-output-item provider result) result)
            "normalization default changed the item")
-    (check (equalp (provider-responses-request-namespaces provider #(a b)) #(a b))
-           "Responses namespace default changed input")
     (check (null (provider-responses-hosted-tools provider nil))
            "hosted tools default is not NIL")
     (check (null (provider-responses-reasoning-summary provider nil))

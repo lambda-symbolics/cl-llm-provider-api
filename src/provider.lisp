@@ -366,16 +366,6 @@ HEADERS are the response headers, used to identify the request in failures."))
   (declare (ignore provider configuration))
   nil)
 
-(defgeneric provider-responses-request-namespaces (provider tool-namespaces)
-  (:documentation
-   "Return TOOL-NAMESPACES filtered to the local tools PROVIDER can serve."))
-
-(defmethod provider-responses-request-namespaces
-    ((provider responses-api-provider) tool-namespaces)
-  "Serve every local tool namespace unless a concrete provider excludes one."
-  (declare (ignore provider))
-  tool-namespaces)
-
 (defgeneric provider-responses-request-fields
     (provider conversation &key compaction-p)
   (:documentation

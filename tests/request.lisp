@@ -260,16 +260,14 @@
                            "responses_wire_name" (json-object "family" "CUSTOM" "name" "old-wire-name")))
          (request (provider-request-object
                    provider
-                   (make-instance 'wire-request :model "m"
-                                  :items (list (json-object "type" "tool_search_call") call
-                                               (json-object "type" "tool_search_output")))
+                   (make-instance 'wire-request :model "m" :items (list call))
                    #()))
          (input (json-get request "input")))
     (test-assert (and (= (length input) 1)
                       (equal (json-get (aref input 0) "name") "use")
                       (equal (json-get (aref input 0) "arguments") "{\"name\":\"resource.read\"}")
                       (not (nth-value 1 (json-get-present (aref input 0) "responses_wire_name"))))
-                 "Historical discovery metadata is omitted while ordinary call arguments replay.")))
+                 "Historical wire metadata is omitted while ordinary call arguments replay.")))
 
 (defun test-request-strict-tools ()
   "Declare a strict function schema only for a tool that asks for one."

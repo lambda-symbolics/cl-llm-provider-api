@@ -28,7 +28,6 @@
                  (setf (gethash name names) t)
                  (let ((copy (json-object-copy tool)))
                    (setf (gethash "type" copy) "function")
-                   (remhash "defer_loading" copy)
                    (push copy flat)))))
       (loop for entry across tools
             when (json-object-p entry)
@@ -38,7 +37,7 @@
                           do (function-tool tool)))
                    ((json-string= (json-get entry "type") "function")
                     (function-tool entry))
-                   ((not (json-string= (json-get entry "type") "tool_search"))
+                   (t
                     (push entry flat)))))
     (coerce (nreverse flat) 'vector)))
 
@@ -55,8 +54,7 @@
 (defmethod provider-wire-input-item ((provider responses-api-provider) item)
   "Project ITEM with bare function names and strip local wire metadata."
   (declare (ignore provider))
-  (when (and (json-object-p item)
-             (not (json-string-member-p (json-get item "type") '("tool_search_call" "tool_search_output"))))
+  (when (json-object-p item)
     (let ((copy (json-object-copy item)))
       (remhash "responses_wire_name" copy)
       (when (clinker-transcript:function-call-item-p copy)
