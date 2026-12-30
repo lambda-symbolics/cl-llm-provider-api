@@ -137,8 +137,7 @@
   "Read one bounded native JSON line without treating NDJSON as SSE."
   (let ((line
           (handler-case
-              (funcall *provider-transport-operation-wrapper*
-                       (lambda () (sse-read-line-characters stream)))
+              (provider--read-stream-line stream)
             (provider-error (condition) (error condition))
             (error () (provider--signal-stream-interruption headers "The Ollama stream could not be read.")))))
     (when (eq line *sse-end-of-stream*)

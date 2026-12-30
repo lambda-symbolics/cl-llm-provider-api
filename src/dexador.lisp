@@ -39,9 +39,9 @@ KEEP-ALIVE-P to reuse the connection through the Dexador pool."
 (defun provider--call-with-transport-normalization
     (attempt-function &key terminal-errors-p)
   "Normalize transport operations during ATTEMPT-FUNCTION, not its callbacks.
-Bind the adapter used by PROVIDER-EXECUTE-REQUEST and SSE line reads. With
-TERMINAL-ERRORS-P, ATTEMPT-FUNCTION itself must be a transport-opening operation;
-raw SIMPLE-ERROR failures at that boundary become terminal provider errors."
+Bind the adapter for opening requests and reading stream lines.
+If TERMINAL-ERRORS-P is true, use ATTEMPT-FUNCTION to open the transport.
+In that case, convert SIMPLE-ERROR conditions to terminal provider errors."
   (if terminal-errors-p
       (provider--normalize-transport-operation attempt-function :terminal-errors-p t)
       (let ((*provider-transport-operation-wrapper*
@@ -114,7 +114,7 @@ raw SIMPLE-ERROR failures at that boundary become terminal provider errors."
            :retryable-p nil)
           (error condition)))))
 
-;;;; -- SSE Inactivity Deadline --
+;;;; -- Stream Inactivity Deadline --
 
 (defparameter *sse-inactivity-seconds* 300
   "Seconds one provider stream line may stall before the read fails, or NIL for no bound.
@@ -124,11 +124,11 @@ blocking reads that follow on a TLS stream, so a connection lost mid-stream
 otherwise parks the request forever.")
 
 (defun sse-read-line-within-inactivity-deadline (stream)
-  "Read one bounded SSE line, failing when STREAM stalls past *SSE-INACTIVITY-SECONDS*.
+  "Read one bounded line from an SSE or Ollama NDJSON stream.
 
-The deadline covers one line, so every delivered line renews it. A stall
-signals a retryable RESPONSE-STREAM-ERROR the bounded retries reconnect from.
-Install it as *SSE-READ-LINE-FUNCTION*."
+Signal a retryable RESPONSE-STREAM-ERROR if the read takes longer than
+*SSE-INACTIVITY-SECONDS*. Bind *SSE-READ-LINE-FUNCTION* to this function
+to apply a separate deadline to each line."
   (let ((seconds *sse-inactivity-seconds*))
     (if (and seconds (plusp seconds))
         (handler-case

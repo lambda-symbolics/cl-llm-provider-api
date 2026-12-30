@@ -161,13 +161,18 @@ supported runtime.")
   (lambda (function &key terminal-errors-p)
     (declare (ignore terminal-errors-p))
     (funcall function))
-  "Request-local adapter for actual transport opening and SSE line reads.
+  "The request-local adapter for opening requests and reading stream lines.
 The wrapper accepts a thunk and :TERMINAL-ERRORS-P, true only for opening.
 Application callbacks execute outside this boundary.")
 
 (defparameter *sse-read-line-function* #'sse-read-line-characters
-  "The bounded line reader used by READ-SSE-DATA.
-Hosts may install a wrapper adding runtime-specific inactivity deadlines.")
+  "The function used to read lines from SSE and Ollama NDJSON streams.
+Bind it to a reader that enforces an inactivity deadline if needed.")
+
+(defun provider--read-stream-line (stream)
+  "Read a line from STREAM and apply the transport error policy to the read."
+  (funcall *provider-transport-operation-wrapper*
+           (lambda () (funcall *sse-read-line-function* stream))))
 
 (defun read-sse-data (stream &key complete-data-p)
   "Read one bounded SSE event as joined data lines from STREAM.
@@ -181,9 +186,7 @@ for a blank separator. Otherwise, join the data lines through the separator."
                    (get-output-stream-string data-stream)
                    *sse-end-of-stream*)))
       (loop
-        (let ((raw-line
-                (funcall *provider-transport-operation-wrapper*
-                         (lambda () (funcall *sse-read-line-function* stream)))))
+        (let ((raw-line (provider--read-stream-line stream)))
           (when (eq raw-line *sse-end-of-stream*)
             (return (event-data)))
           (let ((line (string-right-trim '(#\Return) raw-line)))

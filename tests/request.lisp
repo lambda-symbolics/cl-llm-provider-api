@@ -59,14 +59,17 @@
                      "completion is only called after successful consumption")))))
 
 (defun test-request-transport-conditions ()
-  "Normalize opening and line-read failures at their transport boundaries."
-  (dolist (phase '(:open :read))
+  "Test that transport failures have the right retry policy for SSE and Ollama streams."
+  (dolist (operation '((:open responses-api-provider)
+                       (:read responses-api-provider)
+                       (:read ollama-cloud-provider)))
     (dolist (case '((usocket:socket-error t)
                     (usocket:ns-try-again-error t)
                     (sb-sys:deadline-timeout t)
                     (cl+ssl::cl+ssl-error nil)))
       (destructuring-bind (class retryable-p) case
-        (let* ((failure (make-condition class))
+        (let* ((phase   (first operation))
+               (failure (make-condition class))
                (stream  (make-string-input-stream ""))
                (*sse-read-line-function*
                  (lambda (stream) (declare (ignore stream)) (error failure)))
@@ -75,7 +78,7 @@
                      (provider--call-with-transport-normalization
                       (lambda ()
                         (provider-execute-request
-                         (make-instance 'responses-api-provider) nil
+                         (make-instance (second operation)) nil
                          :transport      (lambda (request)
                                            (declare (ignore request))
                                            (when (eq phase ':open) (error failure))
