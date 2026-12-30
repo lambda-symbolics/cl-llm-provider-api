@@ -238,7 +238,7 @@
              (grouped  (vector (group "first" (tool "learn")) (group "second" (tool "use"))))
              (mixed    (vector (tool "learn") (group "second" (tool "use")))))
         (dolist (schemas (list bare grouped mixed))
-          (let* ((wire (provider-wire-tools provider schemas))
+          (let* ((wire  (provider-wire-tools provider schemas))
                  (names (map 'list (lambda (entry)
                                      (json-get (or (json-get entry "function") entry) "name"))
                              wire)))
@@ -255,14 +255,14 @@
             (test-assert (equal name (json-get (provider-normalize-output-item provider item) "name"))
                          (format nil "~A passes returned function names through unchanged." class)))))))
   (let* ((provider (make-instance 'responses-api-provider))
-         (call (json-object "type" "function_call" "call_id" "call" "namespace" "functions"
-                           "name" "use" "arguments" "{\"name\":\"resource.read\"}"
-                           "responses_wire_name" (json-object "family" "CUSTOM" "name" "old-wire-name")))
-         (request (provider-request-object
-                   provider
-                   (make-instance 'wire-request :model "m" :items (list call))
-                   #()))
-         (input (json-get request "input")))
+         (call     (json-object "type" "function_call" "call_id" "call" "namespace" "functions"
+                               "name" "use" "arguments" "{\"name\":\"resource.read\"}"
+                               "responses_wire_name" (json-object "family" "CUSTOM" "name" "old-wire-name")))
+         (request  (provider-request-object
+                    provider
+                    (make-instance 'wire-request :model "m" :items (list call))
+                    #()))
+         (input    (json-get request "input")))
     (test-assert (and (= (length input) 1)
                       (equal (json-get (aref input 0) "name") "use")
                       (equal (json-get (aref input 0) "arguments") "{\"name\":\"resource.read\"}")

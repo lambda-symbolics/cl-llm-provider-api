@@ -17,7 +17,7 @@
 (defun provider--flat-tools (tools)
   "Flatten TOOLS to function leaves and hosted declarations. Reject duplicate leaves."
   (let ((names (make-hash-table :test #'equal))
-        (flat nil))
+        (flat  nil))
     (labels ((function-tool (tool)
                "Append a detached function declaration with the supplied leaf name."
                (let ((name (json-get tool "name")))

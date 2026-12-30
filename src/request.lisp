@@ -44,28 +44,28 @@ history as developer messages. The :RESPONSES-INSTRUCTIONS-PLACEMENT value
 and the suffix in the top-level instructions field. Return the request and the
 number of trailing input messages added for the suffix."
   (declare (ignore goal-context compaction-p))
-  (let* ((options          (wire-request-options projection))
-         (placement        (or (getf options :responses-instructions-placement)
-                               (provider-responses-instructions-placement provider)))
-         (suffix-field-p   (eq placement ':input-prefix-and-top-level-suffix))
-         (prefix           (wire-request-prefix projection))
-         (suffix           (wire-request-suffix projection))
-         (wire-tools       (provider-wire-tools provider tools))
-         (volatile         (unless suffix-field-p
-                             (mapcar #'responses-developer-message
-                                     (remove-if-not #'non-empty-string-p suffix))))
-         (input            (append
-                            (when (or suffix-field-p (eq placement ':input))
-                              (mapcar #'responses-developer-message
-                                      (remove-if-not #'non-empty-string-p prefix)))
-                            (remove nil (mapcar (lambda (item) (provider-wire-input-item provider item))
-                                                (wire-request-items projection)))
-                            volatile))
-         (request          (json-object "model" (wire-request-model projection)
-                                        "input" (coerce input 'vector)
-                                        "tools" wire-tools
-                                        "parallel_tool_calls" yason:false
-                                        "store" yason:false "stream" t)))
+  (let* ((options        (wire-request-options projection))
+         (placement      (or (getf options :responses-instructions-placement)
+                             (provider-responses-instructions-placement provider)))
+         (suffix-field-p (eq placement ':input-prefix-and-top-level-suffix))
+         (prefix         (wire-request-prefix projection))
+         (suffix         (wire-request-suffix projection))
+         (wire-tools     (provider-wire-tools provider tools))
+         (volatile       (unless suffix-field-p
+                           (mapcar #'responses-developer-message
+                                   (remove-if-not #'non-empty-string-p suffix))))
+         (input          (append
+                          (when (or suffix-field-p (eq placement ':input))
+                            (mapcar #'responses-developer-message
+                                    (remove-if-not #'non-empty-string-p prefix)))
+                          (remove nil (mapcar (lambda (item) (provider-wire-input-item provider item))
+                                              (wire-request-items projection)))
+                          volatile))
+         (request        (json-object "model" (wire-request-model projection)
+                                      "input" (coerce input 'vector)
+                                      "tools" wire-tools
+                                      "parallel_tool_calls" yason:false
+                                      "store" yason:false "stream" t)))
     (unless (member placement '(:input :top-level :input-prefix-and-top-level-suffix))
       (error 'provider-api-error
              :message (format nil "Unsupported Responses instruction placement ~S."
