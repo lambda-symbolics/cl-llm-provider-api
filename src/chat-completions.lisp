@@ -173,11 +173,9 @@ recorded position in the text of CONTENT."
 (defun openai-compatible--chat-input-messages (items &key openrouter-p)
   "Translate portable Responses ITEMS into Chat Completions messages.
 
-If OPENROUTER-P is true, put the reasoning details on the assistant message
-that contains the associated text and tool calls. Native thinking blocks, text,
-references and tool calls of one response become one assistant message. The
-blocks, the text and the references are the content chunks of the message, in
-their original order."
+Group reasoning with the associated assistant text and tool calls. Include
+reasoning_details only if OPENROUTER-P is true. Preserve the order of native
+thinking blocks, text and references in the content of the assistant message."
   (let ((messages          nil)
         (chunks            nil)
         (references        nil)
@@ -207,9 +205,9 @@ their original order."
                      (setf (gethash "reasoning_content" message) pending-reasoning))
                    (when pending-details
                      (setf (gethash "reasoning_details" message) pending-details))
-                   (push message messages))
-                 (setf assistant nil function-calls nil pending-reasoning nil pending-details nil
-                       chunks nil))))
+                   (push message messages)))
+               (setf assistant nil function-calls nil pending-reasoning nil pending-details nil
+                     chunks nil)))
       (dolist (item items)
         (cond
          ((and (clinker-transcript:chat-reasoning-item-p item)
@@ -223,20 +221,17 @@ their original order."
                (json-string= (json-get item "role") "assistant"))
           (add-chunks (openai-compatible--chat-content (json-get item "content"))))
          ((clinker-transcript:chat-reasoning-item-p item)
-          (when openrouter-p (flush-assistant))
+          (flush-assistant)
           (setf pending-reasoning (json-get item "content")
                 pending-details   (and openrouter-p (json-get item "reasoning_details"))))
          ((and (json-object-p item) (clinker-transcript:function-call-item-p item))
           (push item function-calls))
-         ((and openrouter-p (or pending-details pending-reasoning)
-               (not assistant) (not function-calls) (json-object-p item)
-               (json-string= (json-get item "type") "message")
+         ((and (or pending-details pending-reasoning) (not assistant) (not function-calls)
+               (clinker-transcript:message-item-p item)
                (json-string= (json-get item "role") "assistant"))
           (setf assistant (openai-compatible--chat-message item)))
          (t
           (flush-assistant)
-          (when (and (json-object-p item) (json-string= (json-get item "role") "user"))
-            (setf pending-reasoning nil))
           (let ((message (openai-compatible--chat-input-item item)))
             (when message (push message messages))))))
       (flush-assistant)
