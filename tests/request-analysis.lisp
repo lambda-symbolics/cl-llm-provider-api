@@ -109,9 +109,34 @@
       (check (eq (aref (json-get item "output") 0) image)
              "character analysis does not modify the request"))))
 
+(defun test-portable-history-characters ()
+  "Test that only direct transcript images receive the image allowance."
+  (let* ((image (clinker-transcript:input-image-item (make-string 1000 :initial-element #\a)))
+         (data  (json-object "content" (vector image) "output" (vector image)))
+         (items (list (clinker-transcript:user-message-item "inspect" (list image data))
+                      (clinker-transcript:function-call-output-item "call" (vector image data image))
+                      (json-object "type" "function_call" "arguments" data)
+                      (json-object "type" "message" "output" (vector image))
+                      (json-object "type" "function_call_output" "content" (vector image))
+                      image))
+         (full  (provider-request-characters nil (coerce items 'vector)))
+         (cost  (provider-request-characters nil image)))
+    (cl-llm-provider-api/tests::check
+     (equal (list full t) (multiple-value-list (portable-history-characters items)))
+     "without an allowance the entire portable history counts")
+    (cl-llm-provider-api/tests::check
+     (equal (list (+ full (* 3 (- 40 cost))) t)
+            (multiple-value-list (portable-history-characters items :image-characters 40)))
+     "only the user image and the two direct tool images receive the allowance")
+    (cl-llm-provider-api/tests::check
+     (equal (list (provider-request-characters nil (vector data)) nil)
+            (multiple-value-list (portable-history-characters (vector data) :image-characters 40)))
+     "ordinary JSON outside transcript part positions counts in full")))
+
 (defun test-request-analysis ()
   "Exercise declared wire shapes, opaque fallbacks, detached copies and image uncertainty."
   (test-cache-wire-plan)
+  (test-portable-history-characters)
   (flet ((check (value description)
            "Count a public library contract assertion."
            (cl-llm-provider-api/tests::check value description)))

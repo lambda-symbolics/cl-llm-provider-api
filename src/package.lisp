@@ -74,6 +74,7 @@
            #:context-inserted-utf8-bytes
            #:provider-request-image-p
            #:provider-request-characters
+           #:portable-history-characters
            #:gemini-generate-content-provider
            #:provider-gemini-stream-response
            #:gemini-code-assist-run-setup
