@@ -103,8 +103,39 @@
                       (eq (not (null (search "Rejected:" message))) (eq body json)))
                  "Dexador retains only recognized, decoded, redacted error detail"))))))
 
+(defun test-dexador-rejected-body-size ()
+  "Test that HTTP 413 reports the size of the rejected POST in this request."
+  (let ((original (symbol-function 'dexador:request))
+        (provider (make-instance 'responses-api-provider))
+        (text     "{\"prompt\":\"π\"}"))
+    (flet ((execute (transport)
+             (handler-case
+                 (cl-llm-provider-api:provider-execute-request provider nil :transport transport)
+               (provider-error (condition)
+                 (cl-llm-provider-api:provider-api-error-message condition)))))
+      (unwind-protect
+           (progn
+             (setf (symbol-function 'dexador:request)
+                   (lambda (url &key content &allow-other-keys)
+                     (declare (ignore url))
+                     (values (make-string-input-stream "") (if (equal content "{}") 400 413) nil)))
+             (dolist (body (list text (babel:string-to-octets text :encoding ':utf-8)))
+               (let ((message
+                       (execute (lambda (request)
+                                  (declare (ignore request))
+                                  (close (cl-llm-provider-api:provider-post-event-stream "https://example.invalid" "{}"))
+                                  (cl-llm-provider-api:provider-post-event-stream "https://example.invalid" body)))))
+                 (check (and (search "15 bytes" message) (not (search text message)))
+                        "The diagnostic must describe only the second encoded POST."))))
+        (setf (symbol-function 'dexador:request) original))
+      (check (not (search "15 bytes" (execute (lambda (request)
+                                                 (declare (ignore request))
+                                                 (values (make-string-input-stream "") 413 nil)))))
+             "An unrelated transport must not inherit the previous byte count."))))
+
 (defun run-dexador-tests ()
   "Run Dexador HTTP error and TLS transport checks."
   (test-tls-transport-classification)
   (test-dexador-http-failure-credential)
+  (test-dexador-rejected-body-size)
   (test-tls-eof-reconnect))

@@ -41,6 +41,7 @@ No automatic retries, redirects, or deadlines are introduced by this client."
          (headers   (if (and (null api-key) (string= path "/tags"))
                         (list (cons "Accept" "application/json"))
                         (ollama-request-headers api-key :stream-p stream-p)))
+         (content   nil)
          (transport (or (ollama-http-function provider)
                         (and (compute-applicable-methods #'ollama-http-request (list ""))
                              #'ollama-http-request))))
@@ -50,10 +51,11 @@ No automatic retries, redirects, or deadlines are introduced by this client."
         (handler-case
             (funcall *provider-transport-operation-wrapper*
                      (lambda ()
+                       (setf content (when object (json-encode object)))
                        (funcall transport
                                 (concatenate 'string (string-right-trim "/" (ollama-base-url provider)) path)
                                 :method method :headers headers
-                                :content (when object (json-encode object)) :want-stream stream-p))
+                                :content content :want-stream stream-p))
                      :terminal-errors-p t)
           (provider-error (condition)
             (error (type-of condition)
@@ -69,9 +71,13 @@ No automatic retries, redirects, or deadlines are introduced by this client."
         (unless (eql status 200)
           ;; Do not drain an arbitrary failed stream under an implicit deadline.
           (unwind-protect
-               (provider--signal-http-status-failure
-                provider (or status 0) :headers response-headers
-                :raw-body                       (unless (streamp body) body))
+               (let ((*provider-request-body-bytes*
+                       (when (and (eql status 413) content)
+                         (provider--encoded-body-bytes content))))
+                 (provider--signal-http-status-failure
+                  provider (or status 0)
+                  :headers  response-headers
+                  :raw-body (unless (streamp body) body)))
             (when (streamp body) (provider--close-response-stream body))))
         (values body status response-headers)))))
 

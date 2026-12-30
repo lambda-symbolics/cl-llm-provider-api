@@ -21,6 +21,9 @@ Supply BODY as a string or octet vector. The response must begin within
 DEADLINE-SECONDS. Close the response stream after use. Set MAX-REDIRECTS to
 zero to return the first redirect response without following it. Set
 KEEP-ALIVE-P to reuse the connection through the Dexador pool."
+  ;; A retry can change the encoded body. Keep only the size of this POST.
+  (when *provider-request-body-bytes*
+    (setf *provider-request-body-bytes* (provider--encoded-body-bytes body)))
   (provider-call-with-response-deadline
    deadline-seconds
    (lambda ()

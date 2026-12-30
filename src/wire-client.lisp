@@ -30,6 +30,16 @@
   nil
   "A request-local marker containing none of the active credential values.")
 
+(defvar *provider-request-body-bytes* nil
+  "The size of the most recent encoded POST in this request.
+NIL outside request execution and :UNKNOWN before a transport reports the size.")
+
+(defun provider--encoded-body-bytes (body)
+  "Return the byte count of an encoded UTF-8 string or an octet vector."
+  (if (stringp body)
+      (values (babel:string-size-in-octets body :encoding ':utf-8))
+      (length body)))
+
 (defun provider--sanitize-wire-string (source)
   "Redact active exact provider credentials from untrusted wire SOURCE."
   (cl-rfc8628:redact-exact-string-values source *provider-active-credential-values*
@@ -156,6 +166,10 @@ object, in the top-level message or in the detail field."
          (case status
            (404
             "The requested resource or model is not being served.")
+           (413
+            (format nil "The request body was too large~@[ (~D bytes)~]."
+                    (when (integerp *provider-request-body-bytes*)
+                      *provider-request-body-bytes*)))
            (429
             "The provider rate limit was reached.")
            (529

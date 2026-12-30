@@ -193,7 +193,8 @@ deadline failures cannot replace the request result, failure, or nonlocal exit.
 CALL-WITH-DEADLINE wraps the stream consumer. COMPLETION runs after a valid
 terminal response and cleanup. Secrets are scoped to this call and redacted
 before emitting detached wire values."
-  (let* ((*provider-active-credential-values* secrets)
+  (let* ((*provider-request-body-bytes*       ':unknown)
+         (*provider-active-credential-values* secrets)
          (*provider-active-credential-redaction-marker*
            (cl-rfc8628:safe-redaction-marker
             *provider-credential-redaction-marker* secrets)))
