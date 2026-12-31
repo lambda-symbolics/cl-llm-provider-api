@@ -356,6 +356,10 @@
                            (list (list (tool "a" "read" "{") (tool "b" "write" "{"))
                                  (list (tool nil nil "}") (tool nil nil "}")))
                            '(("a" "read" "{}") ("b" "write" "{}")))
+                     (list "ambiguous calls without indexes or identifiers"
+                           (list (list (tool "a" "read" nil) (tool "b" "write" nil))
+                                 (list (tool nil nil "{}") (tool nil nil "{}")))
+                           'provider-protocol-error)
                      (list "explicit indexes"
                            (list (list (tool "b" "write" "{" 1)) (list (tool "a" "read" "{}" 0))
                                  (list (tool nil nil "}" 1)))
@@ -417,6 +421,7 @@
                           (provider-protocol-error (condition) condition))
           do (if (eq expected 'provider-protocol-error)
                  (test-assert (and (typep outcome 'provider-protocol-error)
+                                   (not (typep outcome 'provider-retryable-error))
                                    (notany (lambda (event) (typep event 'provider-item-event)) events))
                               (format nil "~A fails before any completed item is exposed" name))
                  (test-assert

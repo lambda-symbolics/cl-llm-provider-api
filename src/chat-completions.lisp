@@ -550,7 +550,24 @@ is NIL."
           (t
            (or position last-index)))))
 
-(defun openai-compatible--append-tool-deltas (states delta)
+(defun openai-compatible--anonymous-tool-delta-p (tool)
+  "Return true if TOOL has neither a valid index nor a call identifier."
+  (not (or (typep (json-get tool "index") '(integer 0))
+           (openai-compatible--tool-id-p (json-get tool "id")))))
+
+(defun openai-compatible--ordered-tool-continuations-p (tools states)
+  "Return true if TOOLS continues the arguments of each open call in wire order."
+  (and (= (length tools) (hash-table-count states))
+       (loop for tool across tools
+             for position from 0
+             for state = (gethash position states)
+             always (and state
+                         (if (openai-compatible--anonymous-tool-delta-p tool)
+                             (or (plusp (openai-compatible-tool-state-arguments-character-count state))
+                                 (openai-compatible-tool-state-arguments-object state))
+                             (= position (openai-compatible--tool-delta-index tool states position)))))))
+
+(defun openai-compatible--append-tool-deltas (states delta headers)
   "Merge the tool calls of the Chat Completions DELTA into STATES.
 
 Returns true if DELTA contains tool calls."
@@ -562,6 +579,10 @@ Returns true if DELTA contains tool calls."
                                (vector function-call))
                               (t
                                #()))))
+    (when (and (> (count-if #'openai-compatible--anonymous-tool-delta-p tools) 1)
+               (not (openai-compatible--ordered-tool-continuations-p tools states)))
+      (provider--signal-stream-protocol-failure headers
+       "The provider streamed several tool call deltas without a clear index or identifier."))
     (loop for tool across tools
           for position from 0
           do (openai-compatible--append-tool-delta
@@ -915,7 +936,7 @@ can follow the finish reason."
                                         (multiple-value-setq (detail-budget detail-sizes)
                                           (openrouter--append-reasoning-details
                                            delta details detail-budget :headers headers :sizes detail-sizes)))
-                                      (when (openai-compatible--append-tool-deltas tool-states delta)
+                                      (when (openai-compatible--append-tool-deltas tool-states delta headers)
                                         (funcall event-callback
                                                  (make-instance 'generation-progress-event))))
                                     (when finish
