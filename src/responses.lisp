@@ -51,14 +51,30 @@
              entry))
        (provider--flat-tools tool-namespaces)))
 
+(defun responses--messages-thinking-p (block)
+  "Return true if BLOCK contains thinking in the Messages format."
+  (and (json-object-p block)
+       (json-string-member-p (json-get block "type") '("thinking" "redacted_thinking"))))
+
 (defmethod provider-wire-input-item ((provider responses-api-provider) item)
-  "Project ITEM with bare function names and strip local wire metadata."
+  "Project ITEM without local metadata or Messages thinking blocks.
+Return NIL if removing those blocks leaves the message empty."
   (declare (ignore provider))
   (when (json-object-p item)
-    (let ((copy (json-object-copy item)))
+    (let ((copy    (json-object-copy item))
+          (content (json-get item "content")))
       (remhash "responses_wire_name" copy)
       (remhash "gemini_parts" copy)
       (remhash "gemini_model" copy)
       (when (clinker-transcript:function-call-item-p copy)
         (remhash "namespace" copy))
+      (when (and (or (clinker-transcript:message-item-p item)
+                     (and (null (json-get item "type")) (non-empty-string-p (json-get item "role"))))
+                 (typep content '(or list vector))
+                 (not (stringp content))
+                 (some #'responses--messages-thinking-p content))
+        (let ((visible (remove-if #'responses--messages-thinking-p content)))
+          (when (zerop (length visible))
+            (return-from provider-wire-input-item nil))
+          (setf (gethash "content" copy) visible)))
       copy)))
