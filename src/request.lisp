@@ -184,7 +184,7 @@ Return the request and the count of volatile history and suffix messages."
     (provider request &key transport event-callback
                            (cleanup #'provider--close-response-stream)
                            (call-with-deadline #'funcall)
-                           secrets completion)
+                           secrets completion model)
   "Execute REQUEST using an injected TRANSPORT accepting the request object.
 
 TRANSPORT returns a stream, HTTP status, and response headers. CLEANUP runs on
@@ -192,8 +192,10 @@ all exits after obtaining the stream. Cleanup is best effort: its errors and
 deadline failures cannot replace the request result, failure, or nonlocal exit.
 CALL-WITH-DEADLINE wraps the stream consumer. COMPLETION runs after a valid
 terminal response and cleanup. Secrets are scoped to this call and redacted
-before emitting detached wire values."
-  (let* ((*provider-request-body-bytes*       ':unknown)
+before emitting detached wire values. MODEL is the original selected model when
+routing keeps it outside REQUEST; otherwise use the request's model field."
+  (let* ((*provider-request-model*            (or model (and (json-object-p request) (json-get request "model"))))
+         (*provider-request-body-bytes*       ':unknown)
          (*provider-active-credential-values* secrets)
          (*provider-active-credential-redaction-marker*
            (cl-rfc8628:safe-redaction-marker

@@ -454,10 +454,23 @@ GenerateContent: prefix texts become the =systemInstruction=, history items
 become =contents= (calls with decoded =args=, results as =functionResponse=
 named after their call, reasoning as thought parts, images as inline base64
 data), and suffix texts trail as one user content. =:MAXIMUM-OUTPUT-TOKENS=
-and =:INCLUDE-THOUGHTS-P= fill =generationConfig=. The SSE consumer streams
-thought and answer text, preserves function leaf names, maps usage, completes on
-=STOP=, and signals an incomplete response for =MAX_TOKENS=. A host that wraps
-each response in an envelope specializes =PROVIDER-GEMINI-STREAM-RESPONSE=.
+sets the output ceiling. =:REASONING-EFFORT= selects =thinkingLevel= on Gemini 3
+and later models, or token budgets on Gemini 2.5. The 2.5 budgets for low,
+medium and high are 1024, 8192 and 16384 tokens. =xhigh= and =max= select
+32768 on 2.5 Pro, 24576 on 2.5 Flash, and =HIGH= on later models. Unknown
+portable effort names fail locally. =:THINKING-LEVEL= or =:THINKING-BUDGET=
+overrides that mapping for native controls. =:INCLUDE-THOUGHTS-P= controls
+summary visibility independently, including an explicit NIL.
+
+The SSE consumer preserves ordered native parts in each portable item's
+=gemini_parts=, including opaque thought signatures and empty signature tails.
+Keep this metadata with =gemini_model= when persisting or rewriting calls.
+Native parts replay only to the exact original model. =PROVIDER-EXECUTE-REQUEST=
+accepts =:MODEL= for URL-routed models absent from the request object, otherwise
+using the request's model. Standalone =PROVIDER-CONSUME-STREAM= uses the returned
+=modelVersion= as its fallback source identity. The consumer completes on =STOP=
+and signals an incomplete response for =MAX_TOKENS=. A host that wraps each
+response in an envelope specializes =PROVIDER-GEMINI-STREAM-RESPONSE=.
 
 ** GitHub Copilot wire helpers
 

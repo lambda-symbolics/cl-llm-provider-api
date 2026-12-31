@@ -254,6 +254,131 @@
                       (not (provider-retryable-status-p provider 498 nil)))
                  "cancelled and server error statuses are transient")))
 
+(defun gemini-test--signature-replay ()
+  "Test persisted signed parts through tool and text turns, aliases and model switches."
+  (dolist (parts (list
+                  (json-array (json-object "text" "Plan" "thought" t "thoughtSignature" "thought-sig")
+                              (json-object "functionCall" (json-object "name" "read" "args" (json-object))
+                                           "thoughtSignature" "call-sig")
+                              (json-object "functionCall" (json-object "name" "write" "args" (json-object))))
+                  (json-array (json-object "text" "Ans")
+                              (json-object "text" "wer")
+                              (json-object "text" "" "thoughtSignature" "text-sig"))))
+    (let* ((provider (gemini-test--provider))
+           (result   (provider-execute-request
+                      provider (json-object) :model "gemini-3-flash"
+                      :transport                    (lambda (request)
+                                                      (declare (ignore request))
+                                                      (values
+                                                       (make-string-input-stream
+                                                        (with-output-to-string (stream)
+                                                          (loop for part across parts
+                                                                for index from 0
+                                                                do (let* ((candidate (json-object "content" (json-object "parts" (vector part))))
+                                                                          (chunk     (json-object "modelVersion" "gemini-3-flash-version"
+                                                                                                  "candidates" (vector candidate))))
+                                                                     (when (= index (1- (length parts)))
+                                                                       (setf (gethash "finishReason" candidate) "STOP"))
+                                                                     (write-string (test-sse-event-string chunk) stream)))))
+                                                       200 nil))
+                      :event-callback               #'identity))
+           (items    (mapcar (lambda (item) (json-decode (json-encode item)))
+                             (provider-result-output-items result))))
+      (unless (provider-result-tool-calls result)
+        (test-assert (equal "Answer" (provider-result-assistant-text result))
+                     "Gemini text chunks join without separators or trailing signature text"))
+      (let* ((original (json-encode items))
+             (request  (provider-request-object
+                        (make-instance 'responses-api-provider)
+                        (make-instance 'wire-request :model "responses-model" :items items) #()))
+             (encoded  (json-encode request)))
+        (test-assert (and (not (search "gemini_parts" encoded))
+                          (not (search "gemini_model" encoded))
+                          (not (search "thoughtSignature" encoded)))
+                     "Responses projection excludes Gemini native metadata")
+        (test-assert (string= original (json-encode items))
+                     "cross-provider projection leaves persisted source items intact"))
+      (dolist (item items)
+        (when (clinker-transcript:function-call-item-p item)
+          (setf (gethash "namespace" item) "fs"
+                (gethash "name" item) "canonical-name"
+                (gethash "arguments" item) "{\"rewritten\":true}")))
+      (dolist (call (provider-result-tool-calls result))
+        (setf items (append items (list (json-object "type" "function_call_output"
+                                                   "call_id" (json-get call "call_id") "output" "done")))))
+      (setf items (append items (list (json-object "type" "message" "role" "user" "content" "Next"))))
+      (flet ((encode (model)
+               "Return the replay contents for MODEL."
+               (json-get (provider-request-object provider (make-instance 'wire-request :model model :items items) #())
+                         "contents")))
+        (let* ((contents (encode "gemini-3-flash"))
+               (model    (find "model" contents :key (lambda (content) (json-get content "role")) :test #'equal)))
+          (test-assert (equalp parts (json-get model "parts"))
+                       "replay preserves signed parts, parallel calls and empty signature tails under the requested alias")
+          (test-assert (= (count "model" contents :key (lambda (content) (json-get content "role")) :test #'equal) 1)
+                       "one response replays as one model content before tool responses")
+          (let ((responses (loop for content across contents
+                                 append (loop for part across (json-get content "parts")
+                                              when (json-get part "functionResponse")
+                                                collect (json-get (json-get part "functionResponse") "name")))))
+            (test-assert (equal responses (if (provider-result-tool-calls result) '("read" "write") nil))
+                         "tool responses use original signed wire names after canonical rewriting")))
+        (test-assert (not (search "thoughtSignature" (json-encode (encode "gemini-3-pro"))))
+                     "a different source model does not receive opaque signatures")))))
+
+(defun gemini-test--reasoning-controls ()
+  "Test reasoning depth independently of thought-summary inclusion."
+  (dolist (case '(("gemini-3-flash" "low" "thinkingLevel" "LOW")
+                  ("gemini-3-flash" "high" "thinkingLevel" "HIGH")
+                  ("gemini-3-flash" "xhigh" "thinkingLevel" "HIGH")
+                  ("gemini-3-pro-preview" "medium" "thinkingLevel" "HIGH")
+                  ("gemini-3.1-pro-preview" "medium" "thinkingLevel" "MEDIUM")
+                  ("gemini-3-pro-preview" "minimal" "thinkingLevel" "LOW")
+                  ("projects/pro-production/locations/global/publishers/google/models/gemini-3-flash" "minimal" "thinkingLevel" "MINIMAL")
+                  ("gemini-2.5-flash" "low" "thinkingBudget" 1024)
+                  ("gemini-2.5-pro" "high" "thinkingBudget" 16384)
+                  ("gemini-2.5-pro" "xhigh" "thinkingBudget" 32768)
+                  ("projects/pro-production/locations/global/publishers/google/models/gemini-2.5-flash" "xhigh" "thinkingBudget" 24576)
+                  ("gemini-2.5-pro" "off" "thinkingBudget" 128)
+                  ("projects/pro-production/locations/global/publishers/google/models/gemini-2.5-flash" "off" "thinkingBudget" 0)))
+    (destructuring-bind (model effort field value) case
+      (dolist (summaries '(nil t))
+        (let* ((request    (provider-request-object
+                            (gemini-test--provider)
+                            (make-instance 'wire-request :model model
+                                           :options             (list :reasoning-effort effort :include-thoughts-p summaries)) #()))
+               (generation (json-get request "generationConfig"))
+               (thinking   (and generation (json-get generation "thinkingConfig"))))
+          (test-assert (and thinking (equal (json-get thinking field) value)
+                            (eq (json-get thinking "includeThoughts") summaries))
+                       "reasoning effort sets depth even with thought summaries disabled")))))
+  (dolist (model '("gemini-3-flash" "gemini-2.5-pro"))
+    (test-assert
+     (handler-case
+         (progn
+           (provider-request-object (gemini-test--provider)
+                                    (make-instance 'wire-request :model model
+                                                   :options             (list :reasoning-effort "unknown")) #())
+           nil)
+       (provider-api-error () t))
+     "unknown reasoning effort fails before transport"))
+  (let* ((request  (provider-request-object
+                    (gemini-test--provider)
+                    (make-instance 'wire-request :model "gemini-3-flash"
+                                   :options             (list :reasoning-effort "high" :thinking-level "low")) #()))
+         (thinking (json-get (json-get request "generationConfig") "thinkingConfig")))
+    (test-assert (equal (json-get thinking "thinkingLevel") "LOW")
+                 "native thinking level overrides portable effort"))
+  (test-assert
+   (handler-case
+       (progn
+         (provider-request-object (gemini-test--provider)
+                                  (make-instance 'wire-request :model "gemini-3-flash"
+                                                 :options             (list :thinking-level "low" :thinking-budget 1024)) #())
+         nil)
+     (provider-api-error () t))
+   "mutually exclusive native thinking controls fail before transport"))
+
 (defun run-gemini-tests ()
   "Run the Gemini GenerateContent wire checks and return their count."
   (let ((*wire-test-checks* 0))
@@ -262,4 +387,6 @@
     (gemini-test--image-parts)
     (gemini-test--stream-decoding)
     (gemini-test--terminal-semantics)
+    (gemini-test--signature-replay)
+    (gemini-test--reasoning-controls)
     *wire-test-checks*))

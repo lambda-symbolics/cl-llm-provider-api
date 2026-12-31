@@ -57,6 +57,8 @@
   (when (json-object-p item)
     (let ((copy (json-object-copy item)))
       (remhash "responses_wire_name" copy)
+      (remhash "gemini_parts" copy)
+      (remhash "gemini_model" copy)
       (when (clinker-transcript:function-call-item-p copy)
         (remhash "namespace" copy))
       copy)))

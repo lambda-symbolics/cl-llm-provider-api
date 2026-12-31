@@ -195,6 +195,9 @@ The model has begun generating, so retrying the request bills a fresh generation
 
 ;;;; -- Provider Protocol --
 
+(defvar *provider-request-model* nil
+  "The model requested by the current provider operation, when known.")
+
 (defclass model-provider ()
   ((registration
     :initarg       :registration

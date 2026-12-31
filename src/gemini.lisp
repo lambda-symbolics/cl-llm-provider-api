@@ -50,13 +50,15 @@ specialize this to unwrap it."))
 PREFIX texts form the systemInstruction, history ITEMS become contents, and
 SUFFIX texts trail them as one user content. TOOLS is the result of
 PROVIDER-WIRE-TOOLS. Options are :MAXIMUM-OUTPUT-TOKENS, :INCLUDE-THOUGHTS-P,
-:TOOL-CHOICE and :FAILED-OUTPUT-P, a function of one function-call output item;
+:REASONING-EFFORT, :THINKING-LEVEL, :THINKING-BUDGET, :TOOL-CHOICE and
+:FAILED-OUTPUT-P, a function of one function-call output item;
 where it returns true, the function response holds the output under error.
 Return the request and 1 when a trailing suffix content follows the history,
 else 0."
   (declare (ignore goal-context compaction-p))
   (let* ((options    (wire-request-options projection))
          (contents   (gemini--contents (wire-request-items projection)
+                                       :model           (wire-request-model projection)
                                        :failed-output-p (getf options :failed-output-p)))
          (trailing   (gemini--text-content (wire-request-suffix projection)))
          (system     (gemini--text-content (wire-request-prefix projection)))
@@ -81,11 +83,66 @@ else 0."
                  (json-object "functionCallingConfig" (json-object "mode" "NONE")))))))
     (when (getf options :maximum-output-tokens)
       (setf (gethash "maxOutputTokens" generation) (getf options :maximum-output-tokens)))
-    (when (getf options :include-thoughts-p)
-      (setf (gethash "thinkingConfig" generation) (json-object "includeThoughts" t)))
+    (let ((thinking (gemini--thinking-config (wire-request-model projection) options)))
+      (when thinking (setf (gethash "thinkingConfig" generation) thinking)))
     (when (plusp (hash-table-count generation))
       (setf (gethash "generationConfig" request) generation))
     (values request (if trailing 1 0))))
+
+(defun gemini--thinking-config (model options)
+  "Return Gemini reasoning depth and summary controls for MODEL from OPTIONS.
+
+Gemini 2.5 uses token budgets; later models use thinking levels. Explicit
+:THINKING-LEVEL or :THINKING-BUDGET overrides the portable :REASONING-EFFORT."
+  (let* ((effort    (getf options :reasoning-effort))
+         (level     (getf options :thinking-level))
+         (budget    (getf options :thinking-budget))
+         (model-id  (string-downcase (subseq model (1+ (or (position #\/ model :from-end t) -1)))))
+         (legacy-p  (uiop:string-prefix-p "gemini-2.5-" model-id))
+         (pro-p     (member "pro" (uiop:split-string model-id :separator "-") :test #'equal))
+         (summary-p (loop for tail on options by #'cddr
+                          thereis (eq (first tail) ':include-thoughts-p))))
+    (when (and level budget)
+      (error 'provider-api-error :message "Choose a Gemini thinking level or budget, not both."))
+    (when (and effort (not (or level budget)))
+      (unless (and (stringp effort)
+                   (member effort '("none" "off" "minimal" "low" "medium" "high" "max" "xhigh" "auto" "on")
+                           :test #'string-equal))
+        (error 'provider-api-error :message "Unknown Gemini reasoning effort."))
+      (if legacy-p
+          (setf budget (cond
+                         ((member effort '("none" "off") :test #'string-equal)
+                          (if pro-p 128 0))
+                         ((string-equal effort "minimal")
+                          (if pro-p 128 512))
+                         ((string-equal effort "low")
+                          1024)
+                         ((string-equal effort "medium")
+                          8192)
+                         ((string-equal effort "high")
+                          16384)
+                         ((member effort '("max" "xhigh") :test #'string-equal)
+                          (if pro-p 32768 24576))
+                         (t
+                          -1)))
+          (setf level (cond
+                        ((member effort '("none" "off" "minimal") :test #'string-equal)
+                         (if pro-p "LOW" "MINIMAL"))
+                        ((and (uiop:string-prefix-p "gemini-3-pro" model-id)
+                              (string-equal effort "medium"))
+                         "HIGH")
+                        ((member effort '("max" "xhigh" "on" "auto") :test #'string-equal)
+                         "HIGH")
+                        (t
+                         (string-upcase effort))))))
+    (when (or level budget summary-p)
+      (let ((thinking (json-object)))
+        (when level (setf (gethash "thinkingLevel" thinking) (string-upcase level)))
+        (when budget (setf (gethash "thinkingBudget" thinking) budget))
+        (when summary-p
+          (setf (gethash "includeThoughts" thinking)
+                (if (getf options :include-thoughts-p) t *json-decoded-false*)))
+        thinking))))
 
 (defmethod provider-consume-stream
     ((provider gemini-generate-content-provider) stream event-callback &key headers)
@@ -96,14 +153,11 @@ STOP completes the response; MAX_TOKENS and MODEL_CONTEXT_WINDOW_EXCEEDED
 signal an incomplete response, any other finish reason a protocol error, and an
 error object the typed failure it describes. A stream that ends before a finish
 reason is a retryable interruption."
-  (let ((response-id      nil)
-        (metadata         (make-instance 'provider-response-metadata))
-        (usage            nil)
-        (text-stream      (make-string-output-stream))
-        (reasoning-stream (make-string-output-stream))
-        (calls            nil)
-        (call-index       0)
-        (completed-p      nil))
+  (let ((response-id nil)
+        (metadata    (make-instance 'provider-response-metadata))
+        (usage       nil)
+        (parts       nil)
+        (completed-p nil))
     (loop until completed-p
           for data = (provider--read-sse-data stream headers)
           do (cond
@@ -146,34 +200,21 @@ reason is a retryable interruption."
                                               headers response-id)
                                          (setf completed-p t))
                                      (dolist (part (gemini--candidate-parts candidate))
-                                       (let ((text          (json-get part "text"))
-                                             (function-call (json-get part "functionCall")))
+                                       (push part parts)
+                                       (let ((text (json-get part "text")))
                                          (when (stringp text)
-                                           (if (json-get part "thought")
-                                               (progn
-                                                 (write-string text reasoning-stream)
-                                                 (funcall event-callback
-                                                          (make-instance 'reasoning-delta-event
-                                                                         :text text)))
-                                               (progn
-                                                 (write-string text text-stream)
-                                                 (funcall event-callback
-                                                          (make-instance 'assistant-delta-event
-                                                                         :text text)))))
-                                         (when (json-object-p function-call)
-                                           (push (gemini--normalize-call
-                                                  provider function-call
-                                                  :index   (incf call-index)
-                                                  :headers headers)
-                                                 calls))))))))))))))
-    (gemini--finish-result
-     :response-id    response-id
-     :usage          usage
-     :metadata       metadata
-     :reasoning      (get-output-stream-string reasoning-stream)
-     :text           (get-output-stream-string text-stream)
-     :calls          (nreverse calls)
-     :event-callback event-callback)))
+                                           (funcall event-callback
+                                                    (if (json-get part "thought")
+                                                        (make-instance 'reasoning-delta-event :text text)
+                                                        (make-instance 'assistant-delta-event :text text))))))))))))))))
+    (let ((items (gemini--output-items provider (nreverse parts) headers)))
+      (gemini--finish-result
+       :response-id    response-id
+       :usage          usage
+       :metadata       metadata
+       :items          items
+       :calls          (remove-if-not #'clinker-transcript:function-call-item-p items)
+       :event-callback event-callback))))
 
 (defun gemini--signal-request-conversion-failure (message)
   "Signal a terminal Gemini request conversion failure described by MESSAGE."
@@ -257,7 +298,7 @@ terminal PROVIDER-ERROR instead of being dropped from the request."
       (list (json-object "text" (bounded-string content :limit 2000)))))
    'vector))
 
-(defun gemini--contents (items &key failed-output-p)
+(defun gemini--contents (items &key model failed-output-p)
   "Translate portable conversation ITEMS into Gemini contents.
 
 Function responses carry the name of the call they answer, found by call_id.
@@ -269,6 +310,13 @@ returns true for the result of a failed tool call."
       (when (json-object-p item)
         (let ((type (json-get item "type")))
           (cond
+            ((and (json-get item "gemini_parts")
+                  (non-empty-string-p model)
+                  (equal model (json-get item "gemini_model")))
+             (when (clinker-transcript:function-call-item-p item)
+               (setf (gethash (json-get item "call_id") call-names)
+                     (json-get (json-get (aref (json-get item "gemini_parts") 0) "functionCall") "name")))
+             (push (json-object "role" "model" "parts" (json-get item "gemini_parts")) contents))
             ((json-string= type "message")
              (let ((role (json-get item "role")))
                (when (json-string-member-p role '("user" "assistant"))
@@ -308,7 +356,15 @@ returns true for the result of a failed tool call."
                                          (json-object "text" (or (json-get item "content") "")
                                                       "thought" t)))
                    contents))))))
-    (coerce (nreverse contents) 'vector)))
+    (let ((grouped nil))
+      (dolist (content (nreverse contents))
+        (let ((role (json-get content "role")))
+          (unless (and grouped (equal role (json-get (first grouped) "role")))
+            (push (json-object "role" role "parts" (make-array 0 :adjustable t :fill-pointer 0)) grouped))
+          (loop with parts = (json-get (first grouped) "parts")
+                for part across (json-get content "parts")
+                do (vector-push-extend part parts))))
+      (coerce (nreverse grouped) 'vector))))
 
 (defun gemini--text-content (texts)
   "Return the nonempty TEXTS joined into one user content, or NIL when none remain."
@@ -383,21 +439,47 @@ HEADERS supply the request identifier."
       (incf (gethash "output_tokens" usage) (gethash "reasoning_tokens" usage 0)))
     usage))
 
-(defun gemini--finish-result (&key response-id usage metadata reasoning text calls event-callback)
-  "Emit the completed items and return the provider result of one Gemini response.
+(defun gemini--part-kind (part)
+  "Return the portable kind of PART or NIL if it has no portable content."
+  (cond
+    ((json-object-p (json-get part "functionCall"))
+     ':call)
+    ((json-get part "thought")
+     ':thought)
+    ((or (stringp (json-get part "text")) (json-get part "thoughtSignature"))
+     ':text)))
 
-REASONING and TEXT become one reasoning and one assistant message item ahead
-of the CALLS; a response with calls continues the turn."
-  (let ((items           (append
-                          (when (plusp (length reasoning))
-                            (list (json-object "type" "reasoning_content" "content" reasoning)))
-                          (when (plusp (length text))
-                            (list (json-object "type" "message" "role" "assistant"
-                                               "content" (json-array
-                                                          (json-object "type" "output_text"
-                                                                       "text" text)))))
-                          calls))
-        (turn-completion (if calls ':continue ':end)))
+(defun gemini--output-items (provider parts headers)
+  "Join consecutive text deltas into portable items. Keep the original signed PARTS in order."
+  (loop with call-index = 0
+        while parts
+        for part = (pop parts)
+        for kind = (gemini--part-kind part)
+        when kind
+          collect (if (eq kind ':call)
+                      (let ((item (gemini--normalize-call provider (json-get part "functionCall")
+                                                         :index (incf call-index) :headers headers)))
+                        (setf (gethash "gemini_parts" item) (vector part))
+                        item)
+                      (let* ((native (list part))
+                             (text   (with-output-to-string (stream)
+                                       (write-string (or (json-get part "text") "") stream)
+                                       (loop while (and parts (eq kind (gemini--part-kind (first parts))))
+                                             do (push (pop parts) native)
+                                                (write-string (or (json-get (first native) "text") "") stream))))
+                             (item   (if (eq kind ':thought)
+                                         (json-object "type" "reasoning_content" "content" text)
+                                         (json-object "type" "message" "role" "assistant" "content"
+                                                      (json-array (json-object "type" "output_text" "text" text))))))
+                        (setf (gethash "gemini_parts" item) (coerce (nreverse native) 'vector))
+                        item))))
+
+(defun gemini--finish-result (&key response-id usage metadata items calls event-callback)
+  "Emit ordered portable ITEMS with model-scoped native parts and complete the response."
+  (let ((turn-completion (if calls ':continue ':end))
+        (model           (or *provider-request-model* (provider-response-metadata-model metadata))))
+    (dolist (item items)
+      (when model (setf (gethash "gemini_model" item) model)))
     (dolist (item items)
       (funcall event-callback (make-instance 'provider-item-event :item item)))
     (funcall event-callback (make-instance 'provider-completed-event
