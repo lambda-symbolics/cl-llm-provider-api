@@ -267,6 +267,70 @@
                        "the tool arguments are complete")))))
   nil)
 
+(defun test-chat-tool-object-fragments ()
+  "Test object arguments from interleaved calls at the Chat SSE boundary."
+  (flet ((tool (index arguments &key id name)
+           "Return one indexed tool delta."
+           (let ((function (json-object "arguments" arguments))
+                 (entry    (json-object "index" index)))
+             (when id (setf (gethash "id" entry) id))
+             (when name (setf (gethash "name" function) name))
+             (setf (gethash "function" entry) function)
+             entry)))
+    (let* ((deltas
+             (list (tool 0 (json-object "input" "hel" "nested" (json-object "a" 1 "text" "say ")
+                                        "items" (vector 1) "null" nil "false" yason:false "flag" yason:false
+                                        "objects" (vector (json-object "id" "a")) "case" (vector "A"))
+                         :id "call-a" :name "read")
+                   (tool 1 (json-object "other" "z") :id "call-b" :name "write")
+                   (tool 0 (json-object "input" "lo" "nested" (json-object "b" 2 "text" "hi")
+                                        "items" (vector 1 2) "flag" t "case" (vector "a")
+                                        "objects" (vector (json-object "id" "a") (json-object "id" "b"))))
+                   (tool 1 (json-object "later" t))
+                   (tool 0 (json-object "input" "hello" "nested" (json-object "text" "say hi")
+                                        "items" (vector 3)))))
+           (source
+             (with-output-to-string (stream)
+               (dolist (tool deltas)
+                 (write-string
+                  (test-sse-event-string
+                   (openai-compatible-provider-tests--stream-event
+                    (json-object "tool_calls" (vector tool)) "object-fragments"))
+                  stream))
+               (write-string (test-sse-event-string
+                              (openai-compatible-provider-tests--stream-event
+                               (json-object) "object-fragments" "tool_calls"))
+                             stream)
+               (format stream "data: [DONE]~%~%")))
+           (result (provider-consume-stream (make-instance 'chat-completions-provider)
+                                            (make-string-input-stream source) #'identity))
+           (calls  (provider-result-tool-calls result))
+           (first  (json-decode (json-get (find "call-a" calls :key (lambda (item) (json-get item "call_id"))
+                                                       :test        #'equal)
+                                          "arguments")))
+           (second (json-decode (json-get (find "call-b" calls :key (lambda (item) (json-get item "call_id"))
+                                                       :test        #'equal)
+                                          "arguments")))
+           (nested (json-get first "nested")))
+      (test-assert (and (= (length calls) 2)
+                        (equal (json-get first "input") "hello")
+                        (equal (json-get nested "a") 1)
+                        (equal (json-get nested "b") 2)
+                        (equal (json-get nested "text") "say hi")
+                        (equalp (json-get first "items") #(1 2 3))
+                        (= (length (json-get first "objects")) 2)
+                        (equal (json-get (aref (json-get first "objects") 1) "id") "b")
+                        (= (length (json-get first "case")) 2)
+                        (string= (aref (json-get first "case") 1) "a")
+                        (nth-value 1 (gethash "null" first))
+                        (null (gethash "null" first))
+                        (eq (gethash "false" first) *json-decoded-false*)
+                        (eq (json-get first "flag") t))
+                   (format nil "object fragments lost first-call fields: ~A" (json-encode first)))
+      (test-assert (and (equal (json-get second "other") "z") (eq (json-get second "later") t))
+                   (format nil "interleaved call arguments are incomplete: ~A" (json-encode second)))))
+  nil)
+
 (defun test-chat-tool-delta-indexes ()
   "Test that streamed IDs and indexes identify complete tool calls."
   (flet ((tool (id name arguments &optional index)
@@ -831,6 +895,7 @@
   (test-compatible-responses)
   (openai-compatible-provider-tests--object-parameters)
   (test-chat-tool-arguments)
+  (test-chat-tool-object-fragments)
   (test-chat-tool-delta-indexes)
   (test-chat-content-references)
   (test-chat-native-thinking)

@@ -437,11 +437,65 @@ one array are two blocks."
         (t
          (concatenate 'string previous fragment))))
 
+(defun openai-compatible--argument-value-equal-p (left right)
+  "Return true if JSON values LEFT and RIGHT have the same contents."
+  (cond ((and (json-object-p left) (json-object-p right))
+         (and (= (hash-table-count left) (hash-table-count right))
+              (loop for key being the hash-keys of left using (hash-value value)
+                    always (multiple-value-bind (other present-p) (gethash key right)
+                             (and present-p (openai-compatible--argument-value-equal-p value other))))))
+        ((and (vectorp left) (not (stringp left))
+              (vectorp right) (not (stringp right)))
+         (and (= (length left) (length right))
+              (loop for value across left
+                    for index from 0
+                    always (openai-compatible--argument-value-equal-p value (aref right index)))))
+        (t
+         (equal left right))))
+
+(defun openai-compatible--argument-array-prefix-p (prefix array)
+  "Return true if JSON ARRAY starts with the elements of PREFIX."
+  (and (<= (length prefix) (length array))
+       (loop for value across prefix
+             for index from 0
+             always (openai-compatible--argument-value-equal-p value (aref array index)))))
+
+(defun openai-compatible--merge-argument-values (previous fragment)
+  "Merge a JSON argument FRAGMENT with PREVIOUS without mutating either value.
+
+Objects merge by key. Strings and arrays may arrive as fragments or cumulative
+snapshots. Other values take the latest value."
+  (cond ((and (json-object-p previous) (json-object-p fragment))
+         (let ((merged (json-object-copy previous)))
+           (maphash (lambda (key value)
+                      (multiple-value-bind (earlier present-p) (gethash key merged)
+                        (setf (gethash key merged)
+                              (if present-p
+                                  (openai-compatible--merge-argument-values earlier value)
+                                  value))))
+                    fragment)
+           merged))
+        ((and (stringp previous) (stringp fragment))
+         (if (and (<= (length previous) (length fragment))
+                  (string= previous fragment :end2 (length previous)))
+             fragment
+             (concatenate 'string previous fragment)))
+        ((and (vectorp previous) (not (stringp previous))
+              (vectorp fragment) (not (stringp fragment)))
+         (cond ((openai-compatible--argument-array-prefix-p previous fragment)
+                fragment)
+               ((openai-compatible--argument-array-prefix-p fragment previous)
+                previous)
+               (t
+                (concatenate 'vector previous fragment))))
+        (t
+         fragment)))
+
 (defun openai-compatible--append-tool-delta (states index delta)
   "Merge one Chat Completions tool DELTA into STATES and return the state at INDEX.
 
-Arguments are fragments of a JSON string or a complete JSON object. The last
-complete object is recorded."
+Arguments are fragments of a JSON string or JSON objects. Object fragments are
+merged in stream order."
   (let ((state
          (or (gethash index states)
              (setf (gethash index states) (openai-compatible--tool-state index)))))
@@ -463,7 +517,11 @@ complete object is recorded."
         (incf (openai-compatible-tool-state-arguments-character-count state)
               (length arguments)))
       (when (json-object-p arguments)
-        (setf (openai-compatible-tool-state-arguments-object state) arguments)))
+        (setf (openai-compatible-tool-state-arguments-object state)
+              (if (openai-compatible-tool-state-arguments-object state)
+                  (openai-compatible--merge-argument-values
+                   (openai-compatible-tool-state-arguments-object state) arguments)
+                  (json-object-copy arguments)))))
     state))
 
 (defun openai-compatible--tool-delta-index (tool states position)
