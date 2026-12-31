@@ -85,8 +85,8 @@
               (openai-compatible-provider-tests--stream-event
                (json-object "content" "partial") "chat-terminal-response"))
             response-stream-error)
-           ("clean EOF after finish reason" ,(finish-source "stop" :done-p nil)
-            response-stream-error)
+           ("clean EOF after a validated finish reason" ,(finish-source "stop" :done-p nil)
+            provider-result)
            ("permanent structured error"
             ,(test-sse-event-string
               (json-object "error"
@@ -116,6 +116,8 @@
           (test-assert (typep outcome expected-type)
            (format nil "Chat Completions ~A yields ~A" name expected-type))
           (when (typep outcome 'provider-result)
+            (test-assert (= (json-get (provider-result-usage outcome) "total_tokens") 6)
+                         "The result includes usage reported after the finish reason.")
             (test-assert (and (eq (provider-result-turn-completion outcome) ':end)
                               (null (provider-result-tool-calls outcome)))
                          "completions without actual tool calls end the turn")

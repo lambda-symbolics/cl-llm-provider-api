@@ -840,8 +840,8 @@ point are treated as incremental. A non-prefix chunk starts a new run."
            ((provider chat-completions-provider) stream event-callback &key headers)
   "Consume a Chat Completions SSE stream into a provider result.
 
-A truncated response is signalled after the end of the stream, because the usage
-can follow the finish reason."
+After a validated finish reason, accept either [DONE] or a clean end of stream.
+Read the trailing usage before reporting a truncated response."
   (let ((response-id      nil)
         (metadata         (make-instance 'provider-response-metadata))
         (usage            nil)
@@ -860,12 +860,7 @@ can follow the finish reason."
           for data = (provider--read-sse-data
                       stream headers :complete-data-p #'openai-compatible--complete-sse-data-p)
           do (cond
-              ((and (eq data *sse-end-of-stream*) (openai-compatible--truncated-p finish-reason))
-               (setf completed-p t))
-              ((eq data *sse-end-of-stream*)
-               (provider--signal-stream-interruption headers
-                "The provider stream closed before the [DONE] marker."))
-              ((string= data "[DONE]")
+              ((or (eq data *sse-end-of-stream*) (string= data "[DONE]"))
                (if finish-reason
                    (setf completed-p t)
                    (provider--signal-stream-interruption headers
