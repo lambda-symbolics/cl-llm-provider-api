@@ -362,6 +362,25 @@
                            (list (list (tool "a" "read" nil) (tool "b" "write" nil))
                                  (list (tool nil nil "{}") (tool nil nil "{}")))
                            'provider-protocol-error)
+                     (list "mixed continuations in wire order"
+                           (list (list (tool "a" "read" "{") (tool "b" "write" "{"))
+                                 (list (tool nil nil "\"n\":") (tool "b" nil "}"))
+                                 (list (tool nil nil "1}" 0)))
+                           '(("a" "read" "{\"n\":1}") ("b" "write" "{}")))
+                     (list "a call ID in conflict with a positional delta"
+                           (list (list (tool "a" "read" "{}") (tool "b" "write" "{"))
+                                 (list (tool "b" nil "\"n\":") (tool nil nil "1}")))
+                           'provider-protocol-error)
+                     (list "anonymous deltas after complete arguments"
+                           (list (list (tool "a" "read" "{}") (tool "b" "write" "{}"))
+                                 (list (tool "null" nil "{}") (tool nil nil "{}")))
+                           'provider-protocol-error)
+                     (list "ordered object continuations"
+                           (list (list (tool "a" "read" (json-object "x" "a"))
+                                       (tool "b" "write" (json-object "y" "b")))
+                                 (list (tool nil nil (json-object "x" "1"))
+                                       (tool nil nil (json-object "y" "2"))))
+                           '(("a" "read" "{\"x\":\"a1\"}") ("b" "write" "{\"y\":\"b2\"}")))
                      (list "explicit indexes"
                            (list (list (tool "b" "write" "{" 1)) (list (tool "a" "read" "{}" 0))
                                  (list (tool nil nil "}" 1)))
@@ -419,12 +438,16 @@
           for outcome = (handler-case
                             (provider-consume-stream
                              (make-instance 'chat-completions-provider) (make-string-input-stream source)
-                             (lambda (event) (push event events)))
+                             (lambda (event) (push event events))
+                             :headers '(("x-request-id" . "tools-request")))
                           (provider-protocol-error (condition) condition))
           do (if (eq expected 'provider-protocol-error)
                  (test-assert (and (typep outcome 'provider-protocol-error)
                                    (not (typep outcome 'provider-retryable-error))
-                                   (notany (lambda (event) (typep event 'provider-item-event)) events))
+                                   (equal (provider-error-request-id outcome) "tools-request")
+                                   (notany (lambda (event)
+                                             (typep event '(or provider-item-event provider-completed-event)))
+                                           events))
                               (format nil "~A fails before any completed item is exposed" name))
                  (test-assert
                   (and (typep outcome 'provider-result)

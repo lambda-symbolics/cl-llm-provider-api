@@ -417,6 +417,7 @@ one array are two blocks."
   (name-character-count 0 :type (integer 0))
   (arguments-stream (make-string-output-stream) :type stream :read-only t)
   (arguments-character-count 0 :type (integer 0))
+  (positional-arguments-p nil :type boolean)
   (arguments-object nil :type (option json-object)))
 
 (defun openai-compatible--tool-id-p (value)
@@ -578,17 +579,22 @@ Returns true if DELTA contains tool calls."
                               ((json-object-p function-call)
                                (vector function-call))
                               (t
-                               #()))))
+                               #())))
+         (parallel-p    (> (length tools) 1)))
     (when (and (> (count-if #'openai-compatible--anonymous-tool-delta-p tools) 1)
                (not (openai-compatible--ordered-tool-continuations-p tools states)))
       (provider--signal-stream-protocol-failure headers
        "The provider streamed several tool call deltas without a clear index or identifier."))
     (loop for tool across tools
           for position from 0
-          do (openai-compatible--append-tool-delta
-              states
-              (openai-compatible--tool-delta-index tool states (when (< 1 (length tools)) position))
-              tool))
+          for index = (openai-compatible--tool-delta-index tool states (when parallel-p position))
+          do (when (and (/= index position) (< index (length tools))
+                        (openai-compatible--anonymous-tool-delta-p (aref tools index)))
+               (provider--signal-stream-protocol-failure headers
+                "The index or ID of a tool call conflicts with the position of another delta."))
+             (let ((state (openai-compatible--append-tool-delta states index tool)))
+               (when (and parallel-p (openai-compatible--anonymous-tool-delta-p tool))
+                 (setf (openai-compatible-tool-state-positional-arguments-p state) t))))
     (plusp (length tools))))
 
 (defun openai-compatible--stream-tool-states (states)
@@ -613,6 +619,12 @@ an empty object can be sent before the fragments."
     (unless (and (openai-compatible--tool-id-p id) (non-empty-string-p name))
       (provider--signal-stream-protocol-failure headers
        "The provider returned an incomplete tool call."))
+    ;; Check the assembled string once. Two complete objects cannot be fragments of one call.
+    (when (and (openai-compatible-tool-state-positional-arguments-p state)
+               (plusp (length arguments))
+               (not (json-object-source-p arguments)))
+      (provider--signal-stream-protocol-failure headers
+       "The tool arguments grouped by position do not form one JSON object."))
     (json-object "type" "function_call" "call_id" id "name" name "arguments"
      (cond ((plusp (length arguments))
             arguments)
