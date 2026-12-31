@@ -29,6 +29,27 @@
                     '(:name "copilot/m" :protocol :responses :description "Model"
                       :reasoning-efforts ("low" "medium" "high")))
              "Copilot catalog metadata was not decoded")))
+  (flet ((efforts (advertised)
+           (getf (first (copilot-model-catalog
+                         (cl-llm-provider-api::json-object
+                          "data"
+                          (vector
+                           (cl-llm-provider-api::json-object
+                            "id" "m" "model_picker_enabled" t
+                            "policy" (cl-llm-provider-api::json-object "state" "enabled")
+                            "capabilities"
+                            (cl-llm-provider-api::json-object
+                             "supports"
+                             (cl-llm-provider-api::json-object "reasoning_effort" advertised))
+                            "supported_endpoints" (vector "/v1/messages"))))))
+                 :reasoning-efforts)))
+    (loop for (advertised expected) in
+          `((#("low" "medium" "high" "xhigh" "max") ("low" "medium" "high" "xhigh" "max"))
+            (#() ("none"))
+            (#(3) ("none"))
+            (:json-false ("none")))
+          do (check (equal (efforts advertised) expected)
+                    "Copilot reasoning effort arrays were not decoded")))
   (dolist (document (list (cl-llm-provider-api::json-object "data" "")
                          (cl-llm-provider-api::json-object "data" (vector 3))
                          (cl-llm-provider-api::json-object "data" (vector (cl-llm-provider-api::json-object "id" 3)))))

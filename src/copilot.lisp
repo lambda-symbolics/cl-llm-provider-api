@@ -62,6 +62,20 @@
                      (eq (copilot-model-protocol entry) :unsupported))
             collect entry)))
 
+(defun copilot--reasoning-efforts (entry)
+  "Return the reasoning efforts that ENTRY advertises, or (\"none\").
+Copilot advertises support either as the boolean true or as an array of effort names."
+  (let ((efforts (copilot--field entry "capabilities" "supports" "reasoning_effort")))
+    (cond ((eq efforts t)
+           (list "low" "medium" "high"))
+          ((and (vectorp efforts)
+                (not (stringp efforts))
+                (plusp (length efforts))
+                (every #'non-empty-string-p efforts))
+           (coerce efforts 'list))
+          (t
+           (list "none")))))
+
 (defun copilot--model-spec (entry model-prefix &key automatic-p)
   "Decode a validated concrete ENTRY for manual or automatic selection."
   (let ((id     (json-get entry "id"))
@@ -73,9 +87,9 @@
                   :protocol    (copilot-model-protocol entry)
                   :description (or name id)
                   :reasoning-efforts
-                  (if (and (not automatic-p)
-                           (eq (copilot--field entry "capabilities" "supports" "reasoning_effort") t))
-                      '("low" "medium" "high") '("none")))
+                  (if automatic-p
+                      (list "none")
+                      (copilot--reasoning-efforts entry)))
             (when (typep window '(integer 1)) (list :context-window window)))))
 
 (defun copilot-model-catalog (document &key (model-prefix "") personal-account-p
