@@ -8,11 +8,11 @@
 
 (defun openai-compatible-provider-tests--terminal-semantics (provider)
   "Test that Chat Completions terminal outcomes match the streamed content."
-  (labels ((consume (source)
+  (labels ((consume (source &optional (callback #'identity))
              "Consume SOURCE and return either its result or typed condition."
              (handler-case
               (provider-consume-stream provider (make-string-input-stream source)
-                                       #'identity
+                                       callback
                                        :headers '(("x-request-id" . "chat-terminal-request")))
               (provider-error (condition) condition)))
 
@@ -33,6 +33,29 @@
                           (if done-p
                               (format nil "data: [DONE]~%~%")
                               ""))))
+    (dolist (reasons '(("stop" "repetition_detected") (nil "REPETITION")
+                       ("repetition" nil) ("Repetition_Detected" "stop")))
+      (let* ((partial (json-object "reasoning_content" "partial" "tool_calls"
+                                   (vector (json-object "index" 0 "id" "call" "function"
+                                                        (json-object "name" "read" "arguments" "{}")))))
+             (choice  (json-object "delta" (json-object)))
+             (events  nil))
+        (when (first reasons) (setf (gethash "finish_reason" choice) (first reasons)))
+        (when (second reasons) (setf (gethash "stop_reason" choice) (second reasons)))
+        (let* ((source  (concatenate 'string
+                                     (test-sse-event-string
+                                      (openai-compatible-provider-tests--stream-event partial "loop"))
+                                     (test-sse-event-string (json-object "choices" (vector choice)))
+                                     (format nil "data: [DONE]~%~%")))
+               (outcome (consume source (lambda (event) (push event events)))))
+          (test-assert (and (typep outcome 'provider-repetition-error)
+                            (equal (provider-error-code outcome) "reasoning_repeat")
+                            (not (typep outcome 'provider-retryable-error))
+                            (equal (provider-error-request-id outcome) "chat-terminal-request")
+                            (equal (provider-error-response-id outcome) "loop")
+                            (notany (lambda (event) (typep event '(or provider-item-event provider-completed-event)))
+                                    events))
+                       (format nil "A repetition stop discards partial calls for ~S." reasons)))))
     (dolist
         (case
          `(("normal completion" ,(finish-source "stop") provider-result)

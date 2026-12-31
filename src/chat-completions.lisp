@@ -596,6 +596,11 @@ an empty object can be sent before the fragments."
                (vector-push-extend detail retained)))
     remaining))
 
+(defun openai-compatible--repetition-p (reason)
+  "Return true if the provider reported a repetition loop in REASON."
+  (and (stringp reason)
+       (or (string-equal reason "repetition") (string-equal reason "repetition_detected"))))
+
 (defun openai-compatible--truncated-p (finish-reason)
   "Return true if FINISH-REASON says that a token limit ended the response."
   (not (null (member finish-reason
@@ -671,6 +676,14 @@ can follow the finish reason."
                                                    (json-get delta "reasoning")
                                                    (json-get delta "thinking"))))
                                          (finish (json-get choice "finish_reason")))
+                                    (when (or (openai-compatible--repetition-p finish)
+                                              (openai-compatible--repetition-p (json-get choice "stop_reason")))
+                                      (error 'provider-repetition-error
+                                             :message     "The provider stopped a repetition loop."
+                                             :code        "reasoning_repeat"
+                                             :request-id  (provider--condition-string
+                                                           (provider--response-request-id headers))
+                                             :response-id (provider--condition-string response-id)))
                                     (setf metadata
                                           (provider--observe-response-metadata
                                            provider metadata event-callback :finish-reason finish))

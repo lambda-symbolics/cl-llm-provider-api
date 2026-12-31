@@ -331,6 +331,7 @@
            #:response-stream-limit-error
            #:response-stream-error
            #:provider-transport-error
+           #:provider-repetition-error
            #:provider-incomplete-response
            #:provider-protocol-error
            #:provider-error

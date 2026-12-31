@@ -5,6 +5,9 @@
     nil
   (:documentation "A provider returned a terminal protocol-invalid response."))
 
+(define-condition provider-repetition-error (provider-error) ()
+  (:documentation "The provider stopped generation because it detected a repetition loop."))
+
 (define-condition provider-incomplete-response
     (provider-error)
     ((reason :initarg :reason :reader provider-incomplete-response-reason :type string
