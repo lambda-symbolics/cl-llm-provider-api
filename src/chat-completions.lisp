@@ -707,6 +707,56 @@ an empty object can be sent before the fragments."
   "Return true if DATA is a complete JSON object or the Chat Completions end marker."
   (or (string= data "[DONE]") (json-object-source-p data)))
 
+(defstruct (openai-compatible-reasoning-state
+            (:constructor openai-compatible--reasoning-state ()))
+  "Track a possible cumulative reasoning run for one field."
+  (previous nil :type (option string))
+  (cumulative-p nil :type boolean))
+
+(defun openai-compatible--minimax-name-p (name)
+  "Return true if NAME identifies a MiniMax provider or model."
+  (when (stringp name)
+    (labels ((matches-p (start)
+               "Return true if NAME starts a MiniMax component at START."
+               (let ((end (+ start 7)))
+                 (and (<= end (length name))
+                      (string-equal name "minimax" :start1 start :end1 end)
+                      (or (= end (length name))
+                          (find (char name end) "-/" :test #'char=))))))
+      (let ((slash (position #\/ name :from-end t)))
+        (not (null (or (matches-p 0) (and slash (matches-p (1+ slash))))))))))
+
+(defun openai-compatible--minimax-reasoning-p (provider metadata)
+  "Return true if PROVIDER or the requested or response model identifies MiniMax."
+  (or (openai-compatible--minimax-name-p (string (provider-family provider)))
+      (openai-compatible--minimax-name-p
+       (if (non-empty-string-p *provider-request-model*)
+           *provider-request-model*
+           (provider-response-metadata-model metadata)))))
+
+(defun openai-compatible--reasoning-delta (reasoning state)
+  "Return the new text in REASONING using the possible snapshot history in STATE.
+
+A strict prefix extension starts a cumulative run. Equal chunks before that
+point are treated as incremental. A non-prefix chunk starts a new run."
+  (let* ((previous    (openai-compatible-reasoning-state-previous state))
+         (extension-p (and previous
+                           (< (length previous) (length reasoning))
+                           (string= previous reasoning :end2 (length previous))))
+         (repeated-p  (and previous
+                           (openai-compatible-reasoning-state-cumulative-p state)
+                           (string= previous reasoning)))
+         (delta       (cond (extension-p
+                             (subseq reasoning (length previous)))
+                            (repeated-p
+                             nil)
+                            (t
+                             reasoning))))
+    (setf (openai-compatible-reasoning-state-previous state) reasoning
+          (openai-compatible-reasoning-state-cumulative-p state)
+          (or extension-p repeated-p))
+    delta))
+
 (defmethod provider-consume-stream
            ((provider chat-completions-provider) stream event-callback &key headers)
   "Consume a Chat Completions SSE stream into a provider result.
@@ -719,6 +769,7 @@ can follow the finish reason."
         (finish-reason    nil)
         (content-state    (openai-compatible--content-state))
         (reasoning-stream (make-string-output-stream))
+        (reasoning-states (make-hash-table :test #'equal))
         (openrouter-p     (eq (provider-family provider) ':openrouter))
         (details          (make-array 0 :adjustable t :fill-pointer 0))
         (detail-budget    (- *openrouter-reasoning-detail-byte-limit* 2))
@@ -767,12 +818,12 @@ can follow the finish reason."
                                do (let* ((delta
                                           (or (json-get choice "delta")
                                               (json-get choice "message")))
-                                         (reasoning
+                                         (reasoning-field
                                           (and (json-object-p delta)
-                                               (or (json-get delta "reasoning_content")
-                                                   (json-get delta "reasoning")
-                                                   (json-get delta "thinking"))))
-                                         (finish (json-get choice "finish_reason")))
+                                               (find-if (lambda (field) (json-get delta field))
+                                                        '("reasoning_content" "reasoning" "thinking"))))
+                                         (reasoning (and reasoning-field (json-get delta reasoning-field)))
+                                         (finish    (json-get choice "finish_reason")))
                                     (when (or (openai-compatible--repetition-p finish)
                                               (openai-compatible--repetition-p (json-get choice "stop_reason")))
                                       (error 'provider-repetition-error
@@ -788,10 +839,19 @@ can follow the finish reason."
                                       (openai-compatible--consume-content
                                        (json-get delta "content") content-state event-callback))
                                     (when (stringp reasoning)
-                                      (write-string reasoning reasoning-stream)
-                                      (funcall event-callback
-                                               (make-instance 'reasoning-delta-event
-                                                              :text reasoning)))
+                                      (let ((text
+                                              (if (and (plusp (length reasoning))
+                                                       (openai-compatible--minimax-reasoning-p provider metadata))
+                                                  (openai-compatible--reasoning-delta
+                                                   reasoning
+                                                   (or (gethash reasoning-field reasoning-states)
+                                                       (setf (gethash reasoning-field reasoning-states)
+                                                             (openai-compatible--reasoning-state))))
+                                                  reasoning)))
+                                        (when text
+                                          (write-string text reasoning-stream)
+                                          (funcall event-callback
+                                                   (make-instance 'reasoning-delta-event :text text)))))
                                     (when (json-object-p delta)
                                       (when openrouter-p
                                         (multiple-value-setq (detail-budget detail-sizes)

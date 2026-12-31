@@ -497,6 +497,66 @@
   (declare (ignore provider))
   ':openrouter)
 
+(defclass test-minimax-chat-provider (chat-completions-provider)
+  ()
+  (:documentation "An offline MiniMax Chat Completions provider."))
+
+(defmethod provider-family ((provider test-minimax-chat-provider))
+  "Identify the offline MiniMax family."
+  (declare (ignore provider))
+  ':minimax)
+
+(defun test-chat-reasoning-chunks ()
+  "Test reasoning snapshots and incremental chunks across provider routes."
+  (let ((minimax (make-instance 'test-minimax-chat-provider))
+        (router  (make-instance 'test-openrouter-chat-provider))
+        (generic (make-instance 'chat-completions-provider)))
+    (dolist (case (list (list "MiniMax family snapshots" minimax nil nil "reasoning_content"
+                              '("A" "AB" "ABC" "ABC") '("A" "B" "C"))
+                        (list "OpenRouter MiniMax snapshots" router nil "minimax/minimax-m3" "reasoning"
+                              '("A" "AB" "ABC") '("A" "B" "C"))
+                        (list "requested MiniMax through a gateway" router "minimax/minimax-m3" "gateway" "thinking"
+                              '("A" "AB" "ABC") '("A" "B" "C"))
+                        (list "repeated MiniMax deltas" minimax nil nil "reasoning_content"
+                              '("A" "A" "B" "B") '("A" "A" "B" "B"))
+                        (list "incremental run after a snapshot" minimax nil nil "reasoning_content"
+                              '("A" "AB" "C" "C") '("A" "B" "C" "C"))
+                        (list "ordinary ambiguous and repeated deltas" generic nil "other/model" "reasoning_content"
+                              '("A" "AB" "AB") '("A" "AB" "AB"))
+                        (list "OpenRouter ordinary deltas" router nil "deepseek/model" "reasoning_content"
+                              '("A" "AB" "AB") '("A" "AB" "AB"))
+                        (list "requested model takes precedence" router "deepseek/model" "minimax/minimax-m3" "reasoning_content"
+                              '("A" "AB" "AB") '("A" "AB" "AB"))))
+      (destructuring-bind (label provider requested model field chunks expected) case
+        (let* ((source
+                 (with-output-to-string (stream)
+                   (dolist (chunk chunks)
+                     (let ((event (openai-compatible-provider-tests--stream-event
+                                   (json-object field chunk) "reasoning-test")))
+                       (when model (setf (gethash "model" event) model))
+                       (write-string (test-sse-event-string event) stream)))
+                   (write-string (test-sse-event-string
+                                  (openai-compatible-provider-tests--stream-event
+                                   (json-object) "reasoning-test" "stop"))
+                                 stream)
+                   (format stream "data: [DONE]~%~%")))
+               (events nil)
+               (result (provider-execute-request
+                        provider (if requested (json-object "model" requested) (json-object))
+                        :transport      (lambda (request)
+                                          (declare (ignore request))
+                                          (values (make-string-input-stream source) 200 nil))
+                        :event-callback (lambda (event) (push event events))))
+               (deltas (loop for event in (nreverse events)
+                             when (typep event 'reasoning-delta-event)
+                               collect (reasoning-delta-event-text event)))
+               (text   (json-get (first (provider-result-output-items result)) "content")))
+          (test-assert (equal deltas expected)
+                       (format nil "~A: reasoning events ~S, expected ~S" label deltas expected))
+          (test-assert (equal text (format nil "~{~A~}" expected))
+                       (format nil "~A: assembled reasoning ~S" label text))))))
+  nil)
+
 (defun test-openrouter-chat-reasoning-details ()
   "Test that OpenRouter reasoning details survive streaming and assistant replay in order."
   (let* ((provider (make-instance 'test-openrouter-chat-provider))
@@ -774,6 +834,7 @@
   (test-chat-tool-delta-indexes)
   (test-chat-content-references)
   (test-chat-native-thinking)
+  (test-chat-reasoning-chunks)
   (test-openrouter-chat-reasoning-details)
   (test-openrouter-chat-multiturn-reasoning)
   (let ((provider (make-instance 'chat-completions-provider)))
