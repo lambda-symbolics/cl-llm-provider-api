@@ -99,27 +99,26 @@ this check does not claim complete oneOf or anyOf value validation."
                           :any-of)))))))
 
 (defun provider-schema-argument-retry (schema arguments diagnostic)
-  "Return a detached diagnostic retry skeleton; never execute or mutate arguments."
-  (let ((copy (provider-argument--copy arguments)))
-    (case (provider-argument-diagnostic-code diagnostic)
-      (:unknown-arguments
-       (let ((suggestions (provider-argument-diagnostic-suggestions diagnostic)))
-         (dolist (pair suggestions)
-           (let ((target (rest pair)))
-            (when (and target (nth-value 1 (gethash (first pair) arguments))
-                       (not (nth-value 1 (gethash target copy)))
-                       (= 1 (count target suggestions :key #'rest :test #'equal)))
-               (remhash (first pair) copy)
-              (setf (gethash (copy-seq target) copy)
-                    (provider-argument--copy (gethash (first pair) arguments))))))))
-      (:missing-required-arguments
-       (let ((properties (gethash "properties" schema)))
-         (dolist (name (provider-argument-diagnostic-names diagnostic))
-          (unless (nth-value 1 (gethash name copy))
-            (setf (gethash (copy-seq name) copy)
-                  (provider-argument--copy
-                   (provider-schema-argument-placeholder
-                    (and (hash-table-p properties) (gethash name properties))))))))))
+  "Return a detached retry example without rejected fields. Fill the smallest missing group."
+  (let ((copy        (provider-argument--copy arguments))
+        (suggestions (provider-argument-diagnostic-suggestions diagnostic))
+        (properties  (gethash "properties" schema)))
+    (when suggestions
+      ;; A stale diagnostic cannot supply values for keys that have disappeared.
+      (unless (some (lambda (pair) (nth-value 1 (gethash (first pair) copy))) suggestions)
+        (return-from provider-schema-argument-retry copy))
+      (loop for (source . target) in suggestions
+            do (multiple-value-bind (value present-p) (gethash source copy)
+                 (remhash source copy)
+                 (when (and present-p target (not (nth-value 1 (gethash target copy)))
+                            (= 1 (count target suggestions :key #'rest :test #'equal)))
+                   (setf (gethash (copy-seq target) copy) value)))))
+    (let ((groups (provider-schema--missing-required-groups schema copy)))
+      (dolist (name (first (stable-sort (copy-list groups) #'< :key #'length)))
+        (setf (gethash (copy-seq name) copy)
+              (provider-argument--copy
+               (provider-schema-argument-placeholder
+                (and (hash-table-p properties) (gethash name properties)))))))
     copy))
 
 (defun provider-argument--equal-p (left right)

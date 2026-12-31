@@ -73,6 +73,13 @@
 
 (defun test-tool-argument-contracts ()
   "Check structural diagnostics and selected field contracts without mutating inputs."
+  (let* ((schema     (provider-object-schema (json-object "namespace" (provider-string-property "Group"))
+                                             '("namespace")))
+         (arguments  (json-object "tool" "resource.read"))
+         (diagnostic (cl-llm-provider-api:provider-schema-argument-diagnostic schema arguments))
+         (retry      (cl-llm-provider-api:provider-schema-argument-retry schema arguments diagnostic)))
+    (check (null (cl-llm-provider-api:provider-schema-argument-diagnostic schema retry))
+           "The retry still fails structural validation: ~A" (json-encode retry)))
   (let* ((properties (json-object "path" (provider-string-property "Path")
                                   "mode" (provider-string-property "Mode")))
          (schema     (provider-object-schema properties '("path")))
@@ -91,7 +98,8 @@
                             (json-object "pah" "first" "pth" "second")))
       (let* ((diagnostic (cl-llm-provider-api:provider-schema-argument-diagnostic schema arguments))
              (retry      (cl-llm-provider-api:provider-schema-argument-retry schema arguments diagnostic)))
-        (check (equalp arguments retry) "retry overwrote an explicit or colliding target")))
+        (check (equalp retry (json-object "path" (gethash "path" arguments "")))
+               "The retry must keep explicit values and avoid guessing between colliding names.")))
     (let* ((tie-schema (provider-object-schema (json-object "cat" properties "bat" properties) nil))
            (diagnostic (cl-llm-provider-api:provider-schema-argument-diagnostic tie-schema (json-object "hat" t))))
       (check (null (rest (assoc "hat" (cl-llm-provider-api:provider-argument-diagnostic-suggestions diagnostic)
