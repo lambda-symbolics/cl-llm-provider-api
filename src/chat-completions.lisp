@@ -580,21 +580,117 @@ an empty object can be sent before the fragments."
     (argo:json-error ()
       (provider--signal-stream-protocol-failure headers "OpenRouter returned invalid reasoning details."))))
 
-(defun openrouter--append-reasoning-details (delta retained remaining &key headers)
-  "Append the reasoning details in DELTA to RETAINED and return the remaining byte budget."
+(defun openrouter--reasoning-fragment-field (previous fragment)
+  "Return the appendable field if FRAGMENT continues PREVIOUS, or NIL."
+  (let* ((type   (json-get fragment "type"))
+         (field  (cond ((json-string= type "reasoning.text")
+                        "text")
+                       ((json-string= type "reasoning.summary")
+                        "summary")))
+         (old-id (and previous (gethash "id" previous)))
+         (new-id (gethash "id" fragment)))
+    (when (and field previous
+               (equal type (json-get previous "type"))
+               (equal (gethash "index" previous) (gethash "index" fragment))
+               (or (null old-id) (null new-id) (equal old-id new-id)))
+      field)))
+
+(defun openrouter--reasoning-value-size (value)
+  "Return the encoded byte size of an already validated JSON VALUE."
+  (length (argo:json-encode-utf8 value :false-value *json-decoded-false*)))
+
+(defun openrouter--reasoning-value-sizes (detail)
+  "Return cached encoded value sizes for the validated fields of DETAIL."
+  (let ((sizes (make-hash-table :test #'equal)))
+    (maphash (lambda (key value)
+               (setf (gethash key sizes) (openrouter--reasoning-value-size value)))
+             detail)
+    sizes))
+
+(defun openrouter--append-reasoning-text (previous fragment)
+  "Append FRAGMENT to an owned, geometrically growing copy of PREVIOUS."
+  (let ((buffer (if (and (stringp previous) (adjustable-array-p previous)
+                         (array-has-fill-pointer-p previous))
+                    previous
+                    (let* ((length (if (stringp previous) (length previous) 0))
+                           (copy   (make-array (max 64 length) :element-type 'character
+                                                              :adjustable t :fill-pointer length)))
+                      (when (stringp previous) (replace copy previous))
+                      copy))))
+    (loop for character across fragment
+          do (vector-push-extend character buffer (max 64 (array-total-size buffer))))
+    buffer))
+
+(defun openrouter--merge-reasoning-detail (previous fragment &key field sizes remaining headers)
+  "Merge FRAGMENT into owned PREVIOUS using cached SIZES and return the byte budget."
+  (let ((updates nil))
+    (maphash
+     (lambda (key value)
+       (when (or value (not (nth-value 1 (gethash key previous))))
+         (multiple-value-bind (old-size present-p) (gethash key sizes)
+           (let* ((append-p (and (string= key field) (stringp value)))
+                  (new-size (openrouter--reasoning-value-size value))
+                  (size     (if (and append-p (stringp (gethash key previous)))
+                                (+ old-size (- new-size 2))
+                                new-size)))
+             ;; A new member adds its quoted key, colon and comma. PREVIOUS has a type.
+             (decf remaining (- size (if present-p old-size 0)))
+             (unless present-p
+               (decf remaining (+ (openrouter--reasoning-value-size key) 2)))
+             (push (list key value size append-p) updates)))))
+     fragment)
+    (when (minusp remaining)
+      (openrouter--reasoning-details-size-error headers))
+    (dolist (update updates)
+      (destructuring-bind (key value size append-p) update
+        (setf (gethash key previous)
+              (if append-p (openrouter--append-reasoning-text (gethash key previous) value) value)
+              (gethash key sizes) size)))
+    remaining))
+
+(defun openrouter--append-reasoning-details (delta retained remaining &key headers sizes)
+  "Merge DELTA into RETAINED. Return the byte budget and the last entry's value SIZES."
   (multiple-value-bind (details present-p) (json-get-present delta "reasoning_details")
     (when present-p
       (unless (and (vectorp details) (not (stringp details)))
         (provider--signal-stream-protocol-failure headers
          "OpenRouter reasoning_details must be a JSON array."))
-      (when (> (+ (length retained) (length details)) *openrouter-reasoning-detail-limit*)
-        (error 'response-stream-limit-error :message    "OpenRouter returned too many reasoning details."
-                                            :request-id (provider--response-request-id headers)))
-      (loop for detail across details
-            do (when (plusp (length retained)) (decf remaining))
-               (setf remaining (openrouter--reasoning-detail-budget detail remaining headers))
-               (vector-push-extend detail retained)))
-    remaining))
+      (loop with maximum = (- *openrouter-reasoning-detail-byte-limit* 2)
+            for detail across details
+            for budget = (openrouter--reasoning-detail-budget detail maximum headers)
+            for previous = (when (plusp (length retained)) (aref retained (1- (length retained))))
+            for field = (openrouter--reasoning-fragment-field previous detail)
+            do (if field
+                   (progn
+                     (unless sizes (setf sizes (openrouter--reasoning-value-sizes previous)))
+                     (setf remaining (openrouter--merge-reasoning-detail
+                                      previous detail :field field :sizes sizes :remaining remaining :headers headers)))
+                   (progn
+                     (when (>= (length retained) *openrouter-reasoning-detail-limit*)
+                       (error 'response-stream-limit-error
+                              :message    "OpenRouter returned too many reasoning details."
+                              :request-id (provider--response-request-id headers)))
+                     (when (plusp (length retained)) (decf remaining))
+                     (decf remaining (- maximum budget))
+                     (when (minusp remaining) (openrouter--reasoning-details-size-error headers))
+                     (vector-push-extend (json-object-copy detail) retained)
+                     (setf sizes nil)))))
+    (values remaining sizes)))
+
+(defun openrouter--finish-reasoning-details (retained)
+  "Return RETAINED as a vector after freezing each appendable text buffer once."
+  (map 'vector
+       (lambda (detail)
+         (let* ((type  (json-get detail "type"))
+                (field (cond ((json-string= type "reasoning.text")
+                              "text")
+                             ((json-string= type "reasoning.summary")
+                              "summary")))
+                (text  (and field (json-get detail field))))
+           (when (and (stringp text) (array-has-fill-pointer-p text))
+             (setf (gethash field detail) (subseq text 0))))
+         detail)
+       retained))
 
 (defun openai-compatible--repetition-p (reason)
   "Return true if the provider reported a repetition loop in REASON."
@@ -626,6 +722,7 @@ can follow the finish reason."
         (openrouter-p     (eq (provider-family provider) ':openrouter))
         (details          (make-array 0 :adjustable t :fill-pointer 0))
         (detail-budget    (- *openrouter-reasoning-detail-byte-limit* 2))
+        (detail-sizes     nil)
         (tool-states      (make-hash-table :test #'equal))
         (completed-p      nil))
     (loop until completed-p
@@ -697,9 +794,9 @@ can follow the finish reason."
                                                               :text reasoning)))
                                     (when (json-object-p delta)
                                       (when openrouter-p
-                                        (setf detail-budget
-                                              (openrouter--append-reasoning-details
-                                               delta details detail-budget :headers headers)))
+                                        (multiple-value-setq (detail-budget detail-sizes)
+                                          (openrouter--append-reasoning-details
+                                           delta details detail-budget :headers headers :sizes detail-sizes)))
                                       (when (openai-compatible--append-tool-deltas tool-states delta)
                                         (funcall event-callback
                                                  (make-instance 'generation-progress-event))))
@@ -731,7 +828,7 @@ can follow the finish reason."
           (when (plusp (length reasoning-text))
             (setf (gethash "content" item) reasoning-text))
           (when (plusp (length details))
-            (setf (gethash "reasoning_details" item) (subseq details 0)))
+            (setf (gethash "reasoning_details" item) (openrouter--finish-reasoning-details details)))
           (push item output-items)))
       (setf output-items (append (openai-compatible--finish-content content-state) output-items))
       (let* ((states (openai-compatible--stream-tool-states tool-states))

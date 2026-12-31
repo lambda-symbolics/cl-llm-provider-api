@@ -571,6 +571,60 @@
                             (not (nth-value 1 (gethash "content" (first items))))
                             (equal (json-encode (json-get answer "reasoning_details")) (json-encode (vector detail-a))))
                        "details-only and ordinary assistant responses replay without invented plaintext reasoning")))
+      (let* ((fragments (list (json-object "type" "reasoning.text" "index" 0 "text" "a" "signature" nil)
+                              (json-object "type" "reasoning.text" "index" 0 "text" "b" "id" "r0" "signature" "signed")
+                              (json-object "type" "reasoning.text" "index" 0 "text" "" "signature" nil)
+                              (json-object "type" "reasoning.summary" "summary" "s")
+                              (json-object "type" "reasoning.summary" "summary" "t")
+                              (json-object "type" "reasoning.text" "index" 1 "id" "x" "text" "c")
+                              (json-object "type" "reasoning.text" "index" 1 "id" "y" "text" "d")
+                              (json-object "type" "reasoning.encrypted" "index" 1 "id" "y" "data" "opaque")
+                              (json-object "type" "reasoning.text" "index" 1 "id" "y" "text" "e")))
+             (expected  (vector (json-object "type" "reasoning.text" "index" 0 "text" "ab" "signature" "signed" "id" "r0")
+                                (json-object "type" "reasoning.summary" "summary" "st")
+                                (nth 5 fragments) (nth 6 fragments) (nth 7 fragments) (nth 8 fragments)))
+             (result    (consume (mapcar (lambda (fragment) (json-object "reasoning_details" (vector fragment))) fragments)))
+             (actual    (json-get (first (provider-result-output-items result)) "reasoning_details")))
+        (test-assert (equalp actual expected)
+                     "adjacent fragments merge by type, index and compatible id without crossing another entry"))
+      (let* ((first                               (json-object "type" "reasoning.text" "index" 0 "text" "é"))
+             (second                              (json-object "type" "reasoning.text" "index" 0 "text" "é" "signature" "signed"))
+             (expected                            (json-object "type" "reasoning.text" "index" 0 "text" "éé" "signature" "signed"))
+             (*openrouter-reasoning-detail-limit* 1)
+             (*openrouter-reasoning-detail-byte-limit*
+               (length (babel:string-to-octets (json-encode (vector expected)) :encoding ':utf-8))))
+        (test-assert (typep (consume (list (json-object "reasoning_details" (vector first))
+                                          (json-object "reasoning_details" (vector second))))
+                            'provider-result)
+                     "fragment count and repeated metadata do not consume the retained entry budget")
+        (decf *openrouter-reasoning-detail-byte-limit*)
+        (test-assert (rejected-p 'response-stream-limit-error (vector first) (vector second))
+                     "the merged UTF-8 entry must fit the exact retained byte limit"))
+      (dolist (type '("reasoning.text" "reasoning.summary"))
+        (let* ((field                               (if (string= type "reasoning.text") "text" "summary"))
+               (text                                (with-output-to-string (stream)
+                                                      (dotimes (index 8)
+                                                        (format stream "é水~C~C~%~C" #\" #\\ #\Tab))))
+               (metadata-key                        (format nil "méta~C~C" #\" #\\))
+               (fragments
+                 (list (json-object "type" type field nil "signature" nil metadata-key nil)
+                       (json-object "type" type field text "signature" "original"
+                                    metadata-key (json-object "nested" (vector "é" *json-decoded-false* nil)))
+                       (json-object "type" type field text "signature" "s" metadata-key nil "id" "late")
+                       (json-object "type" type field text "signature" nil metadata-key *json-decoded-false*)
+                       (json-object "type" type "signature" "final-signature")))
+               (expected                            (json-object "type" type field (concatenate 'string text text text)
+                                                                 "signature" "final-signature" metadata-key *json-decoded-false* "id" "late"))
+               (*openrouter-reasoning-detail-limit* 1)
+               (*openrouter-reasoning-detail-byte-limit*
+                 (length (babel:string-to-octets (json-encode (vector expected)) :encoding ':utf-8)))
+               (result                              (consume (mapcar (lambda (fragment) (json-object "reasoning_details" (vector fragment))) fragments)))
+               (actual                              (json-get (first (provider-result-output-items result)) "reasoning_details")))
+          (test-assert (equalp actual (vector expected))
+                       "exact byte budgets include escaped text, new keys, replacement metadata and late signatures")
+          (decf *openrouter-reasoning-detail-byte-limit*)
+          (test-assert (apply #'rejected-p 'response-stream-limit-error (mapcar #'vector fragments))
+                       "a one-byte overflow in late metadata fails before an item is emitted")))
       (dolist (malformed (list nil "not an array" (json-object) (vector detail-a 42)))
         (test-assert (rejected-p 'provider-protocol-error malformed)
                      "invalid detail arrays and elements fail before any provider item is emitted"))
@@ -587,6 +641,66 @@
         (decf *openrouter-reasoning-detail-byte-limit*)
         (test-assert (rejected-p 'response-stream-limit-error (vector nested) (vector nested))
                      "the UTF-8 limit includes nested fields, multibyte text and array punctuation"))))
+  nil)
+
+(defun test-openrouter-chat-multiturn-reasoning ()
+  "Test that streamed reasoning fragments replay as complete entries on each tool turn."
+  (let ((provider (make-instance 'test-openrouter-chat-provider))
+        (history  (list (json-object "role" "user" "content" "Check both cities."))))
+    (labels ((detail (text &rest fields)
+               "Return a fragment of the first reasoning entry."
+               (apply #'json-object "type" "reasoning.text" "index" 0 "text" text fields))
+
+             (consume (turn)
+               "Consume a tool turn with mirrored text and a late reasoning signature."
+               (let* ((id     (format nil "call-~D" turn))
+                      (source
+                        (with-output-to-string (stream)
+                          (dolist (delta
+                                   (list (json-object "reasoning" "Check " "reasoning_details"
+                                                      (vector (detail "Check " "signature" nil)))
+                                         (json-object "reasoning" "the city." "reasoning_details"
+                                                      (vector (detail "the city.")))
+                                         (json-object "reasoning_details"
+                                                      (vector (detail "" "signature" (format nil "sig-~D" turn))))
+                                         (json-object "reasoning_details"
+                                                      (vector (json-object "type" "reasoning.encrypted" "index" 1
+                                                                           "id" id "data" "opaque"))
+                                                      "tool_calls"
+                                                      (vector (json-object "index" 0 "id" id "type" "function"
+                                                                           "function" (json-object "name" "weather"
+                                                                                                   "arguments" "{}"))))))
+                            (write-string
+                             (test-sse-event-string
+                              (openai-compatible-provider-tests--stream-event delta id)) stream))
+                          (write-string
+                           (test-sse-event-string
+                            (openai-compatible-provider-tests--stream-event (json-object) id "tool_calls")) stream)
+                          (format stream "data: [DONE]~%~%"))))
+                 (provider-consume-stream provider (make-string-input-stream source) #'identity))))
+      (dotimes (turn 2)
+        (let* ((items (provider-result-output-items (consume turn)))
+               (id    (format nil "call-~D" turn)))
+          ;; Persist and restore the portable items before the next request.
+          (setf history (append history (coerce (json-decode (json-encode (coerce items 'vector))) 'list)
+                                (list (json-object "type" "function_call_output" "call_id" id "output" "18C"))))
+          (let* ((wire       (provider-request-object provider (make-instance 'wire-request :model "m" :items history) #()))
+                 (assistants (remove-if-not (lambda (message) (json-string= (json-get message "role") "assistant"))
+                                            (coerce (json-get wire "messages") 'list))))
+            (test-assert (= (length assistants) (1+ turn)) "each tool turn has its own assistant replay")
+            (loop for assistant in assistants
+                  for index from 0
+                  for details = (json-get assistant "reasoning_details")
+                  do (test-assert
+                      (and (= (length details) 2)
+                           (equal (json-get (aref details 0) "text") "Check the city.")
+                           (equal (json-get (aref details 0) "signature") (format nil "sig-~D" index))
+                           (equal (json-get (aref details 1) "data") "opaque")
+                           (equal (json-get (aref details 1) "id") (format nil "call-~D" index))
+                           (equal (json-get (aref (json-get assistant "tool_calls") 0) "id")
+                                  (format nil "call-~D" index))
+                           (equal (json-get assistant "reasoning_content") "Check the city."))
+                      "merged reasoning and opaque entries accompany only their original tool call")))))))
   nil)
 
 (defun test-compatible-responses ()
@@ -661,6 +775,7 @@
   (test-chat-content-references)
   (test-chat-native-thinking)
   (test-openrouter-chat-reasoning-details)
+  (test-openrouter-chat-multiturn-reasoning)
   (let ((provider (make-instance 'chat-completions-provider)))
     (let* ((call-a
             (json-object "type" "function_call" "call_id" "call-a" "namespace" "fs"
