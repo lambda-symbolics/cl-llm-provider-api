@@ -226,9 +226,9 @@ thinking blocks, text and references in the content of the assistant message."
                 pending-details   (and openrouter-p (json-get item "reasoning_details"))))
          ((and (json-object-p item) (clinker-transcript:function-call-item-p item))
           (push item function-calls))
-         ((and (or pending-details pending-reasoning) (not assistant) (not function-calls)
-               (clinker-transcript:message-item-p item)
+         ((and (clinker-transcript:message-item-p item)
                (json-string= (json-get item "role") "assistant"))
+          (when (or assistant function-calls) (flush-assistant))
           (setf assistant (openai-compatible--chat-message item)))
          (t
           (flush-assistant)
