@@ -735,7 +735,11 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                                       (anthropic--signal-protocol-failure
                                        "The provider returned invalid initial thinking."
                                        :headers headers :response-id response-id :data data))
-                                    (write-string thinking (anthropic--block-state-text-stream state))))
+                                    (write-string thinking (anthropic--block-state-text-stream state))
+                                    (when (plusp (length thinking))
+                                      (funcall event-callback
+                                               (make-instance 'reasoning-delta-event
+                                                              :text thinking)))))
                                  (t
                                   (multiple-value-bind (redacted present-p)
                                       (gethash "data" block)
@@ -798,7 +802,10 @@ TTL is a lifetime such as \"1h\", or NIL for the service default."
                                   "The provider returned invalid thinking delta content."
                                   :headers headers :response-id response-id :data data))
                                (write-string thinking (anthropic--block-state-text-stream state))
-                               (funcall event-callback (make-instance 'generation-progress-event))))
+                               (funcall event-callback
+                                        (if (plusp (length thinking))
+                                            (make-instance 'reasoning-delta-event :text thinking)
+                                            (make-instance 'generation-progress-event)))))
                             ((and (string= (anthropic--block-state-type state)
                                           "thinking")
                                   (json-string= delta-type "signature_delta"))
