@@ -122,9 +122,14 @@ are =:on= and =:off=, named modes retain exact strings. Choice labels reserve
 Use the existing =PROVIDER-WIRE-TOOLS=, =WIRE-REQUEST= and
 =PROVIDER-REQUEST-OBJECT= for chat. The request method accepts flattened tools,
 =:think= (boolean, =:json-false= or exact named string), =:maximum-output-tokens=
-and =:tool-choice :auto/:none=. Cloud structured outputs and forced tool choice
-are rejected. Portable text, thinking, parallel tool calls and every tool reply
-are replayed in order. Unsupported transcript modalities fail explicitly.
+and =:tool-choice :auto/:none=. A positive output limit maps to native
+=options.num_predict=. =PROVIDER-REQUEST-OUTPUT-LIMITS= and
+=PROVIDER-REQUEST-WITH-OUTPUT-CEILING= use that same nested field. Output-only
+changes are excluded from measured-input comparison. Automatic choice advertises
+tools, while =:none= omits them. Required and named choices signal
+=CONFIGURATION-ERROR= before transport. Cloud structured outputs are rejected.
+Portable text, thinking, parallel tool calls and every tool reply are replayed
+in order. Unsupported transcript modalities fail explicitly.
 
 =OLLAMA-OPEN-RESPONSE-STREAM= takes a client and native request plus =:api-key=,
 returning stream, HTTP status and headers. Consume through
@@ -143,7 +148,7 @@ status and headers. Content is an encoded JSON string or NIL. Return a character
 stream for chat and a JSON string for other operations. The default transport
 does not follow redirects, so bearer credentials do not cross redirect origins.
 
-References: [[https://docs.ollama.com/api/chat][chat]],
+References: [[https://docs.ollama.com/api/chat][chat]], [[https://docs.ollama.com/modelfile#parameter][generation parameters]],
 [[https://docs.ollama.com/api-reference/show-model-details][model details]],
 [[https://docs.ollama.com/api/web-search][web search]],
 [[https://docs.ollama.com/api/web-fetch][web fetch]],

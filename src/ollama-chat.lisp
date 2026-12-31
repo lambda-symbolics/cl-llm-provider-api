@@ -130,6 +130,15 @@
   (declare (ignore provider))
   t)
 
+(defmethod provider-request-output-paths ((provider ollama-cloud-provider))
+  "Declare the native generation limit used for encoded ceiling reads and writes."
+  (declare (ignore provider))
+  '(("options" "num_predict")))
+
+(defmethod provider-request-context-body ((provider ollama-cloud-provider) (request hash-table))
+  "Exclude the native output limit from measured-input comparison."
+  (request-analysis--context-body provider request))
+
 
 ;;;; -- Native NDJSON Consumption --
 
