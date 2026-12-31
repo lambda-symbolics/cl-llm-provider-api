@@ -420,6 +420,42 @@
                           "the condition contains the seconds of the Retry-After header")))
   nil)
 
+(defun test-provider-responses-turn-completion ()
+  "Test that only explicit JSON false continues Responses turns over streams and HTTP."
+  (dolist (case '((",\"end_turn\":null" :unspecified)
+                  (",\"end_turn\":false" :continue)
+                  (",\"end_turn\":true" :end)
+                  ("" :unspecified)
+                  (",\"end_turn\":\"false\"" :unspecified)
+                  (",\"end_turn\":0" :unspecified)))
+    (destructuring-bind (field expected) case
+      (let* ((provider (make-instance 'responses-api-provider))
+             (item     (json-decode (format nil "{\"type\":\"message\"~A}" field)))
+             (end-turn (multiple-value-list (gethash "end_turn" item)))
+             (replay   (provider-wire-input-item provider (provider-normalize-output-item provider item))))
+        (test-assert (equal (multiple-value-list (gethash "end_turn" (json-decode (json-encode replay))))
+                            end-turn)
+                     "Responses normalization and replay preserve null and boolean values")
+        (dolist (http-p '(nil t))
+          (let* ((events   nil)
+                 (source   (format nil "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-1\"~A}}~%~%" field))
+                 (callback (lambda (event) (push event events)))
+                 (result   (if http-p
+                               (provider-execute-request
+                                provider (json-object)
+                                :transport      (lambda (request)
+                                                  (declare (ignore request))
+                                                  (values (make-string-input-stream source) 200 nil))
+                                :event-callback callback)
+                               (provider-consume-stream provider (make-string-input-stream source) callback)))
+                 (terminal (find-if (lambda (event) (typep event 'provider-completed-event)) events)))
+            (test-assert (eq (provider-result-turn-completion result) expected)
+                         (format nil "Responses ~A with ~S has turn completion ~S"
+                                 (if http-p "HTTP" "stream") field expected))
+            (test-assert (and terminal (eq (provider-completed-event-turn-completion terminal) expected))
+                         "The terminal event has the same turn completion as the result"))))))
+  nil)
+
 (defun run-wire-tests ()
   "Run concrete wire fixtures."
   (let ((*wire-test-checks* 0))
@@ -427,6 +463,7 @@
     (test-wire-json-compatibility)
     (test-provider-usage-normalization)
     (test-provider-stream-decoding)
+    (test-provider-responses-turn-completion)
     (test-provider-stream-failures)
     (test-provider-stream-error-classification)
     (test-provider-http-error-bodies)

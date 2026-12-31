@@ -603,13 +603,15 @@ abandon the looping stream; the default reaction ignores the report."))
                         :headers headers :response-id response-id))
                      (setf response-id (or (json-get response "id") response-id)
                            usage (json-get response "usage"))
-                     (multiple-value-bind (end-turn present-p)
-                         (json-get-present response "end_turn")
-                       (when present-p
-                         (setf turn-completion
-                                 (if end-turn
-                                     :end
-                                     :continue))))
+                     ;; Read the raw boolean because JSON-GET-PRESENT maps false and null to NIL.
+                     (let ((end-turn (gethash "end_turn" response)))
+                       (setf turn-completion
+                             (cond ((eq end-turn t)
+                                    :end)
+                                   ((and end-turn (eq end-turn *json-decoded-false*))
+                                    :continue)
+                                   (t
+                                    :unspecified))))
                      (setf completed-p t)
                      (funcall event-callback
                               (make-instance 'provider-completed-event :response-id
