@@ -53,10 +53,9 @@ for call identifiers. Decode the returned string according to the tool schema.
   =:allowed-extra-names= for application-owned metadata. Required fields check
   presence, including explicit false and null. Alternative requirement groups
   record =:one-of= or =:any-of= without claiming full combinator validation.
-- =provider-schema-argument-retry= returns a detached diagnostic skeleton. It
-  preserves explicit values, renames only unique noncolliding suggestions, and
-  inserts placeholders for absent requirements. Applications decide how to
-  present the skeleton; it is never dispatched automatically.
+- =provider-schema-argument-retry= returns a detached example. It preserves
+  accepted values and applies unambiguous corrections. It drops rejected
+  fields and fills the smallest missing requirement group with placeholders.
 - =provider-schema-argument-value= returns the selected value, its original
   supplied-p flag, and a diagnostic or =nil=. A schema default applies only when
   absent and is checked like an explicit value. An absent field without a
@@ -250,6 +249,27 @@ A =tool_calls= or =function_call= finish reason without calls returns =:end=.
 Usable text is retained as the final answer. Empty output and reasoning-only
 output are returned without a fabricated answer. Applications can inspect
 =PROVIDER-RESULT-OUTPUT-ITEMS= to decide whether to yield or report a failure.
+A =stop_reason= or =finish_reason= of =repetition_detected= or =repetition=
+signals =PROVIDER-REPETITION-ERROR=. Discard partial deltas from that attempt.
+
+For MiniMax Chat streams, a strict prefix extension starts a series of
+reasoning snapshots. For example, =A=, =AB=, =ABC= produce =ABC=. Repeated
+tokens before the first extension count as deltas. A non-prefix chunk ends
+the series. Other Chat streams use incremental reasoning deltas.
+
+For Chat tool calls, object arguments merge by key within each call. If a
+string or array starts with the previous value, the longer value replaces
+it. A shorter array prefix has no effect. Other string and array fragments
+append. If both representations arrive for one call, the JSON string takes
+precedence over the object.
+
+For OpenRouter, adjacent =reasoning_details= entries form one text or summary
+if their types and indices match and their IDs do not conflict. A later
+fragment can supply the signature. Encrypted entries replay separately in
+order.
+
+For Responses, =end_turn= must be a JSON boolean. False means =:continue= and
+true means =:end=. Missing, null and other values mean =:unspecified=.
 
 Messages projects root =oneOf=, =allOf=, and =anyOf= tool-schema constraints into
 an =input_schema.description= annotation because Anthropic rejects those keywords
