@@ -145,8 +145,8 @@ tail do not change its reusable prefix; truncation does. Retain no prompt text."
 
 (defun request-analysis--characters (value image-weight)
   "Return the character weight of VALUE and whether it includes non-text data.
-For each object, IMAGE-WEIGHT returns an optional replacement weight and an
-uncertainty flag. The path runs from the object back to the root."
+For each object and string, IMAGE-WEIGHT returns an optional replacement weight
+and an uncertainty flag. The path runs from the object back to the root."
   (labels ((walk (value path owner)
              (typecase value
                (hash-table
@@ -164,7 +164,8 @@ uncertainty flag. The path runs from the object back to the root."
                          value)
                         (values characters non-text-p)))))
                (string
-                (values (+ 2 (length value)) nil))
+                (multiple-value-bind (weight image-p) (funcall image-weight value path owner)
+                  (values (or weight (+ 2 (length value))) image-p)))
                (vector
                 (let ((characters 2) (non-text-p nil))
                   (loop for item across value for index from 0
@@ -181,12 +182,19 @@ uncertainty flag. The path runs from the object back to the root."
   "Return the encoded character weight of VALUE and whether it includes non-text data.
 Charge IMAGE-CHARACTERS only at image positions in the wire format of PROVIDER.
 If PROVIDER is NIL, count all of VALUE as ordinary JSON."
-  (flet ((image-weight (object path owner)
-           (let ((image-p (and provider (provider-request-image-p provider object))))
-             (values (when (and image-p image-characters
-                                (request-analysis--image-location-p provider path owner))
-                       image-characters)
-                     image-p))))
+  (flet ((image-weight (item path owner)
+           (cond
+             ((null provider)
+              (values nil nil))
+             ((stringp item)
+              (let ((image-p (request-analysis--image-string-p provider path)))
+                (values (when image-p image-characters) image-p)))
+             (t
+              (let ((image-p (provider-request-image-p provider item)))
+                (values (when (and image-p image-characters
+                                   (request-analysis--image-location-p provider path owner))
+                          image-characters)
+                        image-p))))))
     (request-analysis--characters value #'image-weight)))
 
 (defun portable-history-characters (items &key image-characters)
@@ -194,7 +202,8 @@ If PROVIDER is NIL, count all of VALUE as ordinary JSON."
 Count the enclosing array once. Charge IMAGE-CHARACTERS only for direct image
 parts of messages and function outputs, before any provider projection."
   (flet ((image-weight (object path owner)
-           (when (and (equal (json-get object "type") "input_image")
+           (when (and (json-object-p object)
+                      (equal (json-get object "type") "input_image")
                       (integerp (first path)) (integerp (third path)) (null (cdddr path))
                       (or (and (equal (second path) "content")
                                (clinker-transcript:message-item-p owner))
@@ -300,6 +309,14 @@ OWNER is the nearest enclosing JSON object, if any."))
 (defmethod request-analysis--image-location-p ((provider model-provider) path owner)
   "Count unknown wire objects in full, including root image-shaped JSON."
   (declare (ignore provider path owner))
+  nil)
+
+(defgeneric request-analysis--image-string-p (provider path)
+  (:documentation "Return whether reverse PATH identifies a string that is itself an encoded image."))
+
+(defmethod request-analysis--image-string-p ((provider model-provider) path)
+  "Most encoders wrap images in objects, so count strings in full."
+  (declare (ignore provider path))
   nil)
 
 (defun request-analysis--content-image-location-p (path history-field part-field)

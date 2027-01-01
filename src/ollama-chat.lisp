@@ -13,20 +13,47 @@
                    copy))
        (openai-compatible--wire-tools tools)))
 
-(defun ollama--text (content)
-  "Return portable text CONTENT without silently discarding unsupported modalities."
-  (cond ((null content)
-         "")
-        ((stringp content)
-         content)
-        ((and (vectorp content) (every (lambda (part)
-                                        (and (hash-table-p part)
-                                             (json-string-member-p (json-get part "type")
-                                                                   '("input_text" "output_text" "text" "refusal"))
-                                             (stringp (json-get part "text")))) content))
-         (format nil "~{~A~}" (map 'list (lambda (part) (json-get part "text")) content)))
-        (t
-         (error 'configuration-error :message "Unsupported Ollama message content."))))
+(defun ollama--image-data (part)
+  "Return the bare base64 data of input_image PART, the only image form Ollama takes."
+  (let* ((url    (json-get part "image_url"))
+         (marker (and (stringp url) (uiop:string-prefix-p "data:" url) (search ";base64," url)))
+         (data   (and marker (subseq url (+ marker (length ";base64,"))))))
+    (unless (non-empty-string-p data)
+      (error 'configuration-error :message "Ollama can only receive images given as base64 data URLs."))
+    data))
+
+(defun ollama--content (content)
+  "Return the text and the list of base64 images of portable CONTENT.
+
+Signal a CONFIGURATION-ERROR for any other modality instead of discarding it."
+  (flet ((unsupported ()
+           (error 'configuration-error :message "Unsupported Ollama message content.")))
+    (cond ((null content)
+           (values "" nil))
+          ((stringp content)
+           (values content nil))
+          ((vectorp content)
+           (loop for part across content
+                 for type = (and (hash-table-p part) (json-get part "type"))
+                 if (json-string= type "input_image")
+                   collect (ollama--image-data part) into images
+                 else if (and (json-string-member-p type '("input_text" "output_text" "text" "refusal"))
+                              (stringp (json-get part "text")))
+                   collect (json-get part "text") into texts
+                 else do (unsupported)
+                 finally (return (values (format nil "~{~A~}" texts) images))))
+          (t
+           (unsupported)))))
+
+(defun ollama--add-content (message content)
+  "Append portable CONTENT to the text and images of native MESSAGE and return MESSAGE."
+  (multiple-value-bind (text images) (ollama--content content)
+    (setf (gethash "content" message)
+          (concatenate 'string (json-get message "content") text))
+    (when images
+      (setf (gethash "images" message)
+            (concatenate 'vector (json-get message "images") images)))
+    message))
 
 (defun ollama--arguments (arguments)
   "Return a detached native argument object, refusing non-object tool arguments."
@@ -57,16 +84,16 @@
                    (setf (gethash "thinking" (pending))
                          (concatenate 'string (or (json-get (pending) "thinking") "") thinking)))))
               ((json-string= type "message")
-               (let ((role (json-get item "role")) (content (ollama--text (json-get item "content"))))
+               (let ((role (json-get item "role")) (content (json-get item "content")))
                  (if (equal role "assistant")
-                     (setf (gethash "content" (pending))
-                           (concatenate 'string (json-get (pending) "content") content))
+                     (ollama--add-content (pending) content)
                      (progn
                        (flush)
                        (unless (member role '("user" "developer" "system") :test #'equal)
                          (error 'configuration-error :message "Unsupported Ollama message role."))
-                       (push (json-object "role" (if (equal role "developer") "system" role)
-                                          "content" content) messages)))))
+                       (push (ollama--add-content
+                              (json-object "role" (if (equal role "developer") "system" role)) content)
+                             messages)))))
               ((json-string= type "function_call")
                (let ((name       (json-get item "name"))
                      (identifier (json-get item "call_id")))
@@ -82,8 +109,9 @@
                (let ((name (gethash (json-get item "call_id") call-names)))
                  (unless name
                    (error 'configuration-error :message "Ollama tool reply has no preceding tool call."))
-                 (push (json-object "role" "tool" "tool_name" name
-                                    "content" (ollama--text (json-get item "output"))) messages)))
+                 (push (ollama--add-content (json-object "role" "tool" "tool_name" name)
+                                            (json-get item "output"))
+                       messages)))
               (t
                (error 'configuration-error :message "Unsupported Ollama transcript item."))))))
       (flush))
@@ -138,6 +166,12 @@
 (defmethod provider-request-context-body ((provider ollama-cloud-provider) (request hash-table))
   "Exclude the native output limit from measured-input comparison."
   (request-analysis--context-body provider request))
+
+(defmethod request-analysis--image-string-p ((provider ollama-cloud-provider) path)
+  "Recognize the base64 strings in the images array of a native message."
+  (declare (ignore provider))
+  (and (equal (second path) "images")
+       (request-analysis--content-image-location-p path "messages" "images")))
 
 
 ;;;; -- Native NDJSON Consumption --
