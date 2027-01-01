@@ -128,7 +128,8 @@ changes are excluded from measured-input comparison. Automatic choice advertises
 tools, while =:none= omits them. Required and named choices signal
 =CONFIGURATION-ERROR= before transport. Cloud structured outputs are rejected.
 Portable text, thinking, parallel tool calls and every tool reply are replayed
-in order. Unsupported transcript modalities fail explicitly.
+in order. Images given as base64 data URLs go into the native =images= array of
+their message or tool reply. Other transcript modalities fail explicitly.
 
 =OLLAMA-OPEN-RESPONSE-STREAM= takes a client and native request plus =:api-key=,
 returning stream, HTTP status and headers. Consume through

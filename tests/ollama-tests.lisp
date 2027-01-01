@@ -338,6 +338,46 @@
             (ollama-test--check (= 11 (json-get (json-get captured "options") "num_predict"))
                                 "Transport dropped the final native output ceiling")))))))
 
+(defun ollama-test--images ()
+  "Exercise native images in user messages and tool replies, and their size estimate."
+  (let* ((client (make-instance 'ollama-cloud-provider))
+         (data   (make-string 1000 :initial-element #\A))
+         (image  (json-object "type" "input_image" "image_url"
+                              (concatenate 'string "data:image/png;base64," data)))
+         (call   (json-object "type" "function_call" "call_id" "1" "name" "view-image"
+                              "arguments" "{\"images\":[\"a.png\"]}"))
+         (reply  (json-object "type" "function_call_output" "call_id" "1" "output"
+                              (vector (json-object "type" "input_text" "text" "Viewed a.png") image))))
+    (flet ((encode (&rest items)
+             (provider-request-object client (make-instance 'wire-request :model "model" :items items) #()))
+
+           (message (&rest content)
+             (json-object "type" "message" "role" "user" "content" (coerce content 'vector))))
+      (let* ((text     (json-object "type" "input_text" "text" "What is this?"))
+             (request  (encode (message text image image) call reply (message text)))
+             (messages (json-get request "messages")))
+        (ollama-test--check (equal "What is this?" (json-get (aref messages 0) "content")) "Text beside images lost")
+        (ollama-test--check (equalp (vector data data) (json-get (aref messages 0) "images")) "User images differ")
+        (ollama-test--check (and (equal "tool" (json-get (aref messages 2) "role"))
+                                 (equal "view-image" (json-get (aref messages 2) "tool_name"))
+                                 (equal "Viewed a.png" (json-get (aref messages 2) "content")))
+                            "Tool reply with an image lost its text or name")
+        (ollama-test--check (equalp (vector data) (json-get (aref messages 2) "images")) "Tool image differs")
+        (ollama-test--check (not (nth-value 1 (gethash "images" (aref messages 3)))) "Text message gained images")
+        (dolist (value (list request messages))
+          (multiple-value-bind (full non-text-p) (provider-request-characters client value)
+            (ollama-test--check non-text-p "Images counted as plain text")
+            (ollama-test--check (= (- full (* 3 (- 1002 40)))
+                                   (provider-request-characters client value :image-characters 40))
+                                "Only the three images should receive the allowance"))))
+      (ollama-test--check (not (nth-value 1 (provider-request-characters client (encode call))))
+                          "Tool argument named images counted as an image")
+      (dolist (url '("https://example.test/a.png" "data:image/png,AAAA" "data:image/png;base64," nil))
+        (ollama-test--failure (lambda () (encode (message (json-object "type" "input_image" "image_url" url))))
+                              'configuration-error))
+      (ollama-test--failure (lambda () (encode (message (json-object "type" "input_audio" "data" "AAAA"))))
+                            'configuration-error))))
+
 (defun run-ollama-tests ()
   "Run only native hosted Ollama offline boundary tests."
   (ollama-test--http)
@@ -348,4 +388,5 @@
   (ollama-test--without-callback)
   (ollama-test--indexed-calls)
   (ollama-test--request-controls)
+  (ollama-test--images)
   t)
