@@ -98,6 +98,16 @@ this check does not claim complete oneOf or anyOf value validation."
                          ((gethash "anyOf" schema)
                           :any-of)))))))
 
+(defun provider-argument--fit-array (field value)
+  "Return VALUE as a one-item array if only that form satisfies the array schema FIELD."
+  (let ((items (vector value)))
+    (if (and (hash-table-p field)
+             (equal (gethash "type" field) "array")
+             (provider-argument--validate field value nil)
+             (not (provider-argument--validate field items nil)))
+        items
+        value)))
+
 (defun provider-schema-argument-retry (schema arguments diagnostic)
   "Return a detached retry example without rejected fields. Fill the smallest missing group."
   (let ((copy        (provider-argument--copy arguments))
@@ -112,7 +122,10 @@ this check does not claim complete oneOf or anyOf value validation."
                  (remhash source copy)
                  (when (and present-p target (not (nth-value 1 (gethash target copy)))
                             (= 1 (count target suggestions :key #'rest :test #'equal)))
-                   (setf (gethash (copy-seq target) copy) value)))))
+                   (setf (gethash (copy-seq target) copy)
+                         (provider-argument--fit-array
+                          (and (hash-table-p properties) (gethash target properties))
+                          value))))))
     (let ((groups (provider-schema--missing-required-groups schema copy)))
       (dolist (name (first (stable-sort (copy-list groups) #'< :key #'length)))
         (setf (gethash (copy-seq name) copy)

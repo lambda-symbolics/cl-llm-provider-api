@@ -54,8 +54,9 @@ for call identifiers. Decode the returned string according to the tool schema.
   presence, including explicit false and null. Alternative requirement groups
   record =:one-of= or =:any-of= without claiming full combinator validation.
 - =provider-schema-argument-retry= returns a detached example. It preserves
-  accepted values and applies unambiguous corrections. It drops rejected
-  fields and fills the smallest missing requirement group with placeholders.
+  accepted values and applies unambiguous corrections. A single item moved to
+  an array field becomes a one-item array. It drops rejected fields and fills
+  the smallest missing requirement group with placeholders.
 - =provider-schema-argument-value= returns the selected value, its original
   supplied-p flag, and a diagnostic or =nil=. A schema default applies only when
   absent and is checked like an explicit value. An absent field without a
